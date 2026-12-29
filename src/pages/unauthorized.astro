@@ -1,0 +1,43 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+import { getRoleHomePath } from "@/lib/auth/roles";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+
+export const prerender = false;
+
+Astro.response.status = 403;
+
+const lang = Astro.locals?.lang ?? "en";
+const role = Astro.locals?.role ?? null;
+const dict = getAuthDictionary(lang);
+const homeTarget = role ? getRoleHomePath(role) : "/login";
+---
+
+<BaseLayout title={`${dict.pages.unauthorizedTitle} — ${dict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex flex-1 items-center justify-center px-4 py-12 sm:px-6">
+    <Card className="mx-auto w-full max-w-md text-center">
+      <CardHeader>
+        <CardTitle className="text-2xl">{dict.pages.unauthorizedTitle}</CardTitle>
+        <CardDescription>{dict.pages.unauthorizedDesc}</CardDescription>
+      </CardHeader>
+      <CardContent className="flex flex-wrap justify-center gap-3">
+        <a
+          href={homeTarget}
+          class="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
+        >
+          {role ? dict.actions.goToDashboard : dict.actions.signIn}
+        </a>
+        <a
+          href="/"
+          class="inline-flex h-9 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium shadow-xs transition-colors hover:bg-accent"
+        >
+          {dict.actions.backHome}
+        </a>
+      </CardContent>
+    </Card>
+  </main>
+</BaseLayout>

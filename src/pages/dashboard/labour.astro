@@ -1,0 +1,40 @@
+---
+import RoleWorkspaceShell from "@/components/auth/RoleWorkspaceShell.astro";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchRoleSpecificProfile } from "@/services/profile";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+
+if (!profile || (role !== "labour" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const roleProfile = isSupabaseConfigured()
+  ? await fetchRoleSpecificProfile(
+      createSupabaseServerClient({ request: Astro.request, cookies: Astro.cookies }),
+      profile.id,
+      "labour"
+    )
+  : null;
+
+const capabilities = [
+  "Publish seasonal agricultural labour availability and skills",
+  "Manage district, taluk, and service radius preferences",
+  "Receive and confirm farm work bookings",
+  "Track expected wages and account verification status",
+] as const;
+---
+
+<RoleWorkspaceShell
+  workspaceRole="labour"
+  profile={profile}
+  roleProfile={roleProfile}
+  capabilities={capabilities}
+  primaryActionHref="/labour/bookings"
+  primaryActionLabel="My Work Bookings"
+  secondaryActionHref="/discover/work"
+  secondaryActionLabel="Find Nearby Farm Work"
+/>

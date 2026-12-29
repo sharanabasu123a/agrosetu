@@ -1,0 +1,179 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+import { getProfileDictionary } from "@/lib/i18n/profile";
+import { calculateProfileCompletion } from "@/lib/profile/completion";
+import type { RoleSpecificProfile, UserProfile, UserRole } from "@/types";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+
+interface Props {
+  workspaceRole: UserRole;
+  profile: UserProfile;
+  roleProfile?: RoleSpecificProfile;
+  capabilities: readonly string[];
+  primaryActionHref?: string;
+  primaryActionLabel?: string;
+  secondaryActionHref?: string;
+  secondaryActionLabel?: string;
+}
+
+const {
+  workspaceRole,
+  profile,
+  roleProfile = null,
+  capabilities,
+  primaryActionHref,
+  primaryActionLabel,
+  secondaryActionHref,
+  secondaryActionLabel,
+} = Astro.props;
+const lang = Astro.locals?.lang ?? "en";
+const dict = getAuthDictionary(lang);
+const profileDict = getProfileDictionary(lang);
+const roleCopy = dict.roles[workspaceRole];
+const completion = calculateProfileCompletion(profile, roleProfile);
+const locationText = [profile.village, profile.taluk, profile.district, profile.state]
+  .filter(Boolean)
+  .join(", ");
+---
+
+<BaseLayout title={`${roleCopy.dashboardTitle} — ${dict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="mx-auto w-full max-w-6xl flex-1 px-4 py-10 sm:px-6">
+    <div class="mb-8 flex flex-wrap items-start justify-between gap-4">
+      <div class="space-y-1">
+        <div class="flex flex-wrap items-center gap-2">
+          <Badge variant="default">{roleCopy.label}</Badge>
+          {
+            profile.role_verified ? (
+              <Badge variant="secondary">{profileDict.common.verified}</Badge>
+            ) : (
+              <Badge variant="outline">{profileDict.common.unverified}</Badge>
+            )
+          }
+          <Badge variant="outline">
+            {profileDict.common.completionTitle}: {completion.percentage}%
+          </Badge>
+        </div>
+        <h1 class="text-3xl font-bold tracking-tight text-foreground">
+          {roleCopy.dashboardTitle}
+        </h1>
+        <p class="text-sm text-muted-foreground">{roleCopy.dashboardSubtitle}</p>
+      </div>
+
+      <div class="flex flex-wrap items-center gap-2">
+        {
+          primaryActionHref && primaryActionLabel ? (
+            <a
+              href={primaryActionHref}
+              class="inline-flex h-9 items-center justify-center rounded-md bg-primary px-4 text-sm font-medium text-primary-foreground shadow-xs transition-colors hover:bg-primary/90"
+            >
+              {primaryActionLabel}
+            </a>
+          ) : null
+        }
+        {
+          secondaryActionHref && secondaryActionLabel ? (
+            <a
+              href={secondaryActionHref}
+              class="inline-flex h-9 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium shadow-xs transition-colors hover:bg-accent"
+            >
+              {secondaryActionLabel}
+            </a>
+          ) : null
+        }
+        <a
+          href="/profile"
+          class="inline-flex h-9 items-center justify-center rounded-md border border-border bg-background px-4 text-sm font-medium shadow-xs transition-colors hover:bg-accent"
+        >
+          {dict.nav.profile}
+        </a>
+      </div>
+    </div>
+
+    <div class="grid gap-6 md:grid-cols-3">
+      <Card>
+        <CardHeader>
+          <CardTitle>Account Summary</CardTitle>
+          <CardDescription>Server-verified profile from PostgreSQL</CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          <p>
+            <span class="text-muted-foreground">{dict.fields.fullName}:</span>{" "}
+            <span class="font-medium">{profile.full_name}</span>
+          </p>
+          {
+            profile.email ? (
+              <p>
+                <span class="text-muted-foreground">{dict.fields.email}:</span>{" "}
+                <span class="font-medium">{profile.email}</span>
+              </p>
+            ) : null
+          }
+          {
+            profile.phone ? (
+              <p>
+                <span class="text-muted-foreground">{dict.fields.phone}:</span>{" "}
+                <span class="font-medium">{profile.phone}</span>
+              </p>
+            ) : null
+          }
+          <p>
+            <span class="text-muted-foreground">{dict.fields.district}:</span>{" "}
+            <span class="font-medium">
+              {locationText || profileDict.common.notProvided}
+            </span>
+          </p>
+          <p>
+            <span class="text-muted-foreground">GPS Privacy:</span>{" "}
+            <span class="font-medium">
+              {profile.share_exact_location ? "Exact Pin Shared" : "Private (Radius Only)"}
+            </span>
+          </p>
+        </CardContent>
+      </Card>
+
+      <Card className="md:col-span-2">
+        <CardHeader>
+          <CardTitle>Authorized Role Capabilities</CardTitle>
+          <CardDescription>
+            Protected route enforced by Astro SSR middleware &amp; Supabase RLS
+          </CardDescription>
+        </CardHeader>
+        <CardContent className="space-y-4">
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-muted-foreground">{profileDict.common.completionTitle}</span>
+              <span class="font-semibold text-primary">
+                {completion.completedCount}/{completion.totalCount} ({completion.percentage}%)
+              </span>
+            </div>
+            <div class="h-2 w-full overflow-hidden rounded-full bg-secondary">
+              <div
+                class="h-full rounded-full bg-primary"
+                style={`width: ${completion.percentage}%`}
+              />
+            </div>
+          </div>
+
+          <ul class="grid gap-2 text-sm sm:grid-cols-2">
+            {
+              capabilities.map((item) => (
+                <li class="rounded-lg border border-border/70 bg-muted/30 px-3 py-2">{item}</li>
+              ))
+            }
+          </ul>
+        </CardContent>
+      </Card>
+    </div>
+  </main>
+</BaseLayout>

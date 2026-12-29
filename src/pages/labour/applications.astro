@@ -1,0 +1,40 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import LabourApplicationsList from "@/components/work/LabourApplicationsList";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchMyLabourApplications } from "@/services/work";
+import { getWorkDictionary } from "@/lib/i18n/work";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || (role !== "labour" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const { data: applications } = isSupabaseConfigured()
+  ? await fetchMyLabourApplications(
+      createSupabaseServerClient({ request: Astro.request, cookies: Astro.cookies })
+    )
+  : { data: [] };
+
+const dict = getWorkDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${dict.myApplications.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <LabourApplicationsList
+      client:load
+      initialApplications={applications}
+      initialLanguage={lang}
+    />
+  </main>
+</BaseLayout>

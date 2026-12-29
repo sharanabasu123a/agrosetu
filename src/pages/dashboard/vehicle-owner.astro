@@ -1,0 +1,36 @@
+---
+import RoleWorkspaceShell from "@/components/auth/RoleWorkspaceShell.astro";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchRoleSpecificProfile } from "@/services/profile";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+
+if (!profile || (role !== "vehicle_owner" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const roleProfile = isSupabaseConfigured()
+  ? await fetchRoleSpecificProfile(
+      createSupabaseServerClient({ request: Astro.request, cookies: Astro.cookies }),
+      profile.id,
+      "vehicle_owner"
+    )
+  : null;
+
+const capabilities = [
+  "List tractors, tillers, harvesters, and agri-transport vehicles",
+  "Define geospatial service boundaries on MapLibre GL JS",
+  "Review and accept farmer hire requests",
+  "Manage rental rates, operator inclusion, and fleet availability",
+] as const;
+---
+
+<RoleWorkspaceShell
+  workspaceRole="vehicle_owner"
+  profile={profile}
+  roleProfile={roleProfile}
+  capabilities={capabilities}
+/>

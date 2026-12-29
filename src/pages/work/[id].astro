@@ -1,0 +1,57 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import WorkPostDetailClient from "@/components/work/WorkPostDetailClient";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchWorkPostDetail } from "@/services/work";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+const postId = Astro.params.id;
+
+if (!profile || !role) {
+  return Astro.redirect("/login", 302);
+}
+
+if (!postId || !isSupabaseConfigured()) {
+  return Astro.redirect("/discover/work", 302);
+}
+
+const supabase = createSupabaseServerClient({
+  request: Astro.request,
+  cookies: Astro.cookies,
+});
+
+const { detail, images, myApplication, myBooking } = await fetchWorkPostDetail(
+  supabase,
+  postId,
+  profile.id
+);
+
+if (!detail) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${detail.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <WorkPostDetailClient
+      client:load
+      detail={detail}
+      images={images}
+      initialApplication={myApplication}
+      initialBooking={myBooking}
+      viewerRole={role}
+      viewerId={profile.id}
+      initialLanguage={lang}
+    />
+  </main>
+</BaseLayout>

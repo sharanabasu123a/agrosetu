@@ -1,0 +1,40 @@
+---
+import RoleWorkspaceShell from "@/components/auth/RoleWorkspaceShell.astro";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchRoleSpecificProfile } from "@/services/profile";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+
+if (!profile || (role !== "farmer" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const roleProfile = isSupabaseConfigured()
+  ? await fetchRoleSpecificProfile(
+      createSupabaseServerClient({ request: Astro.request, cookies: Astro.cookies }),
+      profile.id,
+      "farmer"
+    )
+  : null;
+
+const capabilities = [
+  "Discover nearby tractors, harvesters, and agricultural drones",
+  "Schedule machinery and seasonal farm labour bookings",
+  "Manage village, district, and private farm coordinates",
+  "Coordinate with verified service providers in upcoming phases",
+] as const;
+---
+
+<RoleWorkspaceShell
+  workspaceRole="farmer"
+  profile={profile}
+  roleProfile={roleProfile}
+  capabilities={capabilities}
+  primaryActionHref="/farmer/bookings"
+  primaryActionLabel="Manage Bookings"
+  secondaryActionHref="/farmer/work"
+  secondaryActionLabel="Manage Work Posts"
+/>

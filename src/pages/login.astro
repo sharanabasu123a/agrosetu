@@ -1,0 +1,38 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import LoginForm from "@/components/auth/LoginForm";
+import { sanitizeRedirectPath } from "@/lib/auth/rbac";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+import { isSupabaseConfigured } from "@/lib/supabase";
+
+export const prerender = false;
+
+const lang = Astro.locals?.lang ?? "en";
+const dict = getAuthDictionary(lang);
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+
+const rawNext = Astro.url.searchParams.get("next");
+const nextPath = rawNext ? sanitizeRedirectPath(rawNext, "/dashboard") : null;
+const errorParam = Astro.url.searchParams.get("error");
+const initialError =
+  errorParam === "auth_callback_failed"
+    ? dict.errors.unexpected
+    : errorParam === "supabase_unconfigured"
+      ? dict.errors.supabaseNotConfigured
+      : null;
+---
+
+<BaseLayout title={`${dict.pages.loginTitle} — ${dict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex flex-1 items-center justify-center px-4 py-12 sm:px-6">
+    <LoginForm
+      client:load
+      initialLanguage={lang}
+      supabaseConfigured={supabaseConfigured}
+      nextPath={nextPath}
+      initialError={initialError}
+    />
+  </main>
+</BaseLayout>

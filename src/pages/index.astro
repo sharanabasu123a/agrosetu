@@ -1,0 +1,165 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import HeroActions from "@/components/home/HeroActions";
+import AgroMapPreview from "@/components/map/AgroMapPreview";
+import {
+  Card,
+  CardContent,
+  CardDescription,
+  CardHeader,
+  CardTitle,
+} from "@/components/ui/card";
+import { Badge } from "@/components/ui/badge";
+import { isSupabaseConfigured } from "@/lib/supabase";
+import { getRoleHomePath } from "@/lib/auth/roles";
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+const user = Astro.locals?.user ?? null;
+const role = Astro.locals?.role ?? null;
+const dashboardPath = role ? getRoleHomePath(role) : "/dashboard";
+
+const stackModules = [
+  {
+    name: "Astro + TypeScript",
+    badge: "Core Framework",
+    description:
+      "Fast islands architecture with strict TypeScript configuration, SSR middleware, and modular routing.",
+  },
+  {
+    name: "React + shadcn/ui + Tailwind",
+    badge: "UI Layer",
+    description:
+      "Accessible bilingual React islands styled with Tailwind CSS v4 tokens and New York shadcn/ui primitives.",
+  },
+  {
+    name: "Supabase + PostgreSQL",
+    badge: "Backend & Auth",
+    description:
+      "Cookie-persisted SSR authentication, role-based access control, and PostgreSQL RLS policies.",
+  },
+  {
+    name: "MapLibre GL JS + Vitest",
+    badge: "Geo & Testing",
+    description:
+      "Interactive geospatial coverage mapping alongside fast unit and component tests via Vitest.",
+  },
+];
+---
+
+<BaseLayout title="Agro Setu — Agricultural Services & Geo-Booking Platform">
+  <SiteHeader />
+
+  <main class="flex-1">
+    <section class="border-b border-border/70 bg-gradient-to-b from-secondary/50 via-background to-background">
+      <div class="mx-auto max-w-6xl px-4 py-16 sm:px-6 sm:py-20">
+        <div class="max-w-3xl space-y-6">
+          <h1 class="text-4xl font-bold tracking-tight text-foreground sm:text-5xl">
+            Bridging Farmers &amp; Agricultural Services Across India
+          </h1>
+          <p class="text-lg text-muted-foreground">
+            Agro Setu connects farmers with verified machinery operators, agronomy services,
+            geospatial coverage discovery, and structured booking workflows.
+          </p>
+
+          <HeroActions
+            client:load
+            supabaseConfigured={supabaseConfigured}
+            isAuthenticated={Boolean(user && role)}
+            dashboardPath={dashboardPath}
+          />
+        </div>
+      </div>
+    </section>
+
+    <section id="modules" class="mx-auto max-w-6xl px-4 py-14 sm:px-6">
+      <div class="mb-8 space-y-2">
+        <h2 class="text-2xl font-semibold tracking-tight">Platform Foundation</h2>
+        <p class="text-sm text-muted-foreground">
+          Built with the fixed Agro Setu stack, role-based authentication, and modular domain
+          workspaces.
+        </p>
+      </div>
+
+      <div class="grid gap-6 sm:grid-cols-2 lg:grid-cols-4">
+        {
+          stackModules.map((mod) => (
+            <Card>
+              <CardHeader>
+                <Badge variant="outline" className="mb-2">
+                  {mod.badge}
+                </Badge>
+                <CardTitle>{mod.name}</CardTitle>
+              </CardHeader>
+              <CardContent>
+                <CardDescription>{mod.description}</CardDescription>
+              </CardContent>
+            </Card>
+          ))
+        }
+      </div>
+    </section>
+
+    <section id="map-preview" class="mx-auto max-w-6xl px-4 pb-16 sm:px-6">
+      <Card>
+        <CardHeader>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle>Service Coverage Map Preview</CardTitle>
+              <CardDescription>
+                Powered by MapLibre GL JS inside a hydrated React island.
+              </CardDescription>
+            </div>
+            <Badge variant="secondary">MapLibre GL JS</Badge>
+          </div>
+        </CardHeader>
+        <CardContent>
+          <AgroMapPreview client:only="react" />
+        </CardContent>
+      </Card>
+    </section>
+
+    <section id="architecture" class="border-t border-border/70 bg-muted/30">
+      <div class="mx-auto max-w-6xl px-4 py-12 sm:px-6">
+        <div class="grid gap-6 md:grid-cols-3">
+          <div>
+            <h3 class="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              Domain Structure
+            </h3>
+            <p class="mt-2 text-sm text-foreground">
+              Dedicated folders under <code class="font-mono text-xs">src/components</code>,{" "}
+              <code class="font-mono text-xs">src/services</code>,{" "}
+              <code class="font-mono text-xs">src/hooks</code>, and{" "}
+              <code class="font-mono text-xs">supabase/migrations</code>.
+            </p>
+          </div>
+          <div>
+            <h3 class="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              Database &amp; Security
+            </h3>
+            <p class="mt-2 text-sm text-foreground">
+              Typed Supabase queries, HTTP cookie SSR sessions, and PostgreSQL RLS policies
+              preventing unauthorized role escalation.
+            </p>
+          </div>
+          <div>
+            <h3 class="text-sm font-semibold uppercase tracking-wider text-muted-foreground">
+              Verification
+            </h3>
+            <p class="mt-2 text-sm text-foreground">
+              Vitest + Testing Library + Astro Container tests verify validation, RBAC guards, UI
+              primitives, and SSR rendering.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="border-t border-border/80 py-6 text-center text-xs text-muted-foreground">
+    <div class="mx-auto max-w-6xl px-4 sm:px-6">
+      Agro Setu &middot; Astro + TypeScript + React + Tailwind CSS + shadcn/ui + Supabase +
+      MapLibre GL JS
+    </div>
+  </footer>
+</BaseLayout>

@@ -1,0 +1,16 @@
+---
+import { getRoleHomePath } from "@/lib/auth/roles";
+
+export const prerender = false;
+
+const role = Astro.locals.role;
+if (!role) {
+  return Astro.redirect("/login?next=/dashboard", 302);
+}
+
+if (role === "admin") {
+  return Astro.redirect("/dashboard/farmer", 302);
+}
+
+return Astro.redirect(getRoleHomePath(role), 302);
+---

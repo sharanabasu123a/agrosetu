@@ -1,0 +1,48 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import WorkDiscoveryWorkspace from "@/components/work/WorkDiscoveryWorkspace";
+import { getWorkDictionary } from "@/lib/i18n/work";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+import { getDiscoveryDictionary } from "@/lib/i18n/discovery";
+import { isSupabaseConfigured } from "@/lib/supabase";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || (role !== "labour" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const workDict = getWorkDictionary(lang);
+const authDict = getAuthDictionary(lang);
+const discoveryDict = getDiscoveryDictionary(lang);
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+
+const labourLabel =
+  profile.location_label ||
+  [profile.village, profile.taluk, profile.district, profile.state]
+    .filter(Boolean)
+    .join(", ") ||
+  discoveryDict.locationSummary.myProfileCenter;
+---
+
+<BaseLayout title={`${workDict.labourDiscovery.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <WorkDiscoveryWorkspace
+      client:load
+      initialLanguage={lang}
+      supabaseConfigured={supabaseConfigured}
+      labourLocation={{
+        latitude: profile.latitude,
+        longitude: profile.longitude,
+        label: labourLabel,
+      }}
+    />
+  </main>
+</BaseLayout>

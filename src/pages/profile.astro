@@ -1,0 +1,46 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import ProfileManager from "@/components/profile/ProfileManager";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchCompleteUserProfile } from "@/services/profile";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const lang = Astro.locals?.lang ?? "en";
+const dict = getAuthDictionary(lang);
+
+if (!profile) {
+  return Astro.redirect("/login?next=/profile", 302);
+}
+
+let bundle = {
+  profile,
+  roleProfile: null as Awaited<ReturnType<typeof fetchCompleteUserProfile>>["roleProfile"],
+  avatarSignedUrl: null as string | null,
+};
+
+if (isSupabaseConfigured()) {
+  const supabase = createSupabaseServerClient({
+    request: Astro.request,
+    cookies: Astro.cookies,
+  });
+  bundle = await fetchCompleteUserProfile(supabase, profile);
+}
+---
+
+<BaseLayout title={`${dict.pages.profileTitle} — ${dict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6 sm:py-10">
+    <ProfileManager
+      client:load
+      initialProfile={bundle.profile}
+      initialRoleProfile={bundle.roleProfile}
+      initialAvatarSignedUrl={bundle.avatarSignedUrl}
+      initialLanguage={lang}
+    />
+  </main>
+</BaseLayout>
