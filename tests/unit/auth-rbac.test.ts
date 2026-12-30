@@ -185,6 +185,90 @@ describe("RBAC and route protection", () => {
       redirectTo: "/unauthorized",
       reason: "forbidden",
     });
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/chat",
+        isAuthenticated: true,
+        role: "farmer",
+      }).allowed
+    ).toBe(true);
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/chat/conv-1",
+        isAuthenticated: true,
+        role: "labour",
+      }).allowed
+    ).toBe(true);
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/chat/conv-1",
+        isAuthenticated: true,
+        role: "vehicle_owner",
+      }).allowed
+    ).toBe(true);
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/owner/vehicles",
+        isAuthenticated: true,
+        role: "vehicle_owner",
+      }).allowed
+    ).toBe(true);
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/owner/vehicles",
+        isAuthenticated: true,
+        role: "farmer",
+      })
+    ).toEqual({
+      allowed: false,
+      redirectTo: "/unauthorized",
+      reason: "forbidden",
+    });
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/farmer/vehicles",
+        isAuthenticated: true,
+        role: "farmer",
+      }).allowed
+    ).toBe(true);
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/farmer/vehicles",
+        isAuthenticated: true,
+        role: "vehicle_owner",
+      })
+    ).toEqual({
+      allowed: false,
+      redirectTo: "/unauthorized",
+      reason: "forbidden",
+    });
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/vehicle-bookings/vb-1",
+        isAuthenticated: true,
+        role: "labour",
+      })
+    ).toEqual({
+      allowed: false,
+      redirectTo: "/unauthorized",
+      reason: "forbidden",
+    });
+
+    expect(
+      evaluateRouteAccess({
+        pathname: "/vehicle-bookings/vb-1",
+        isAuthenticated: true,
+        role: "vehicle_owner",
+      }).allowed
+    ).toBe(true);
   });
 
   it("blocks inactive accounts even if authenticated", () => {
@@ -216,5 +300,56 @@ describe("RBAC and route protection", () => {
     expect(sanitizeRedirectPath("//evil.example.com")).toBe("/dashboard");
     expect(sanitizeRedirectPath("https://evil.example.com")).toBe("/dashboard");
     expect(sanitizeRedirectPath("/\\evil.example.com")).toBe("/dashboard");
+  });
+
+  it("restricts all /admin routes strictly to authenticated admin role", () => {
+    expect(getRoleHomePath("admin")).toBe("/admin");
+
+    const adminRoutes = [
+      "/admin",
+      "/admin/users",
+      "/admin/verifications",
+      "/admin/vehicles",
+      "/admin/reports",
+      "/admin/disputes",
+      "/admin/fraud-alerts",
+      "/admin/audit-logs",
+    ];
+
+    for (const path of adminRoutes) {
+      expect(
+        evaluateRouteAccess({
+          pathname: path,
+          isAuthenticated: false,
+          role: null,
+        })
+      ).toEqual({
+        allowed: false,
+        redirectTo: `/login?next=${encodeURIComponent(path)}`,
+        reason: "unauthenticated",
+      });
+
+      for (const nonAdmin of ["farmer", "labour", "vehicle_owner"] as const) {
+        expect(
+          evaluateRouteAccess({
+            pathname: path,
+            isAuthenticated: true,
+            role: nonAdmin,
+          })
+        ).toEqual({
+          allowed: false,
+          redirectTo: "/unauthorized",
+          reason: "forbidden",
+        });
+      }
+
+      expect(
+        evaluateRouteAccess({
+          pathname: path,
+          isAuthenticated: true,
+          role: "admin",
+        }).allowed
+      ).toBe(true);
+    }
   });
 });

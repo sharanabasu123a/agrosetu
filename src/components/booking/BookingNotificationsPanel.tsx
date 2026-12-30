@@ -81,7 +81,19 @@ export default function BookingNotificationsPanel({
                       </p>
                     </div>
                     <div className="flex items-center gap-2">
-                      {item.booking_id ? (
+                      {item.conversation_id ? (
+                        <Button asChild variant="ghost" size="sm">
+                          <a href={`/chat/${item.conversation_id}`}>
+                            Open Chat
+                          </a>
+                        </Button>
+                      ) : item.vehicle_booking_id ? (
+                        <Button asChild variant="ghost" size="sm">
+                          <a href={`/vehicle-bookings/${item.vehicle_booking_id}`}>
+                            {dict.dashboard.viewDetails}
+                          </a>
+                        </Button>
+                      ) : item.booking_id ? (
                         <Button asChild variant="ghost" size="sm">
                           <a href={`/bookings/${item.booking_id}`}>
                             {dict.dashboard.viewDetails}

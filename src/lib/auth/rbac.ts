@@ -20,8 +20,13 @@ const ROLE_ROUTE_RULES: readonly RoleRouteRule[] = [
   { prefix: "/discover/work", allowedRoles: ["labour", "admin"] },
   { prefix: "/farmer", allowedRoles: ["farmer", "admin"] },
   { prefix: "/labour", allowedRoles: ["labour", "admin"] },
+  { prefix: "/owner", allowedRoles: ["vehicle_owner", "admin"] },
   { prefix: "/work", allowedRoles: ["labour", "farmer", "admin"] },
+  { prefix: "/vehicles", allowedRoles: ["farmer", "vehicle_owner", "admin"] },
   { prefix: "/bookings", allowedRoles: ["labour", "farmer", "admin"] },
+  { prefix: "/vehicle-bookings", allowedRoles: ["farmer", "vehicle_owner", "admin"] },
+  { prefix: "/chat", allowedRoles: ["labour", "farmer", "vehicle_owner", "admin"] },
+  { prefix: "/admin", allowedRoles: ["admin"] },
 ];
 
 const PROTECTED_PREFIXES = [
@@ -30,8 +35,13 @@ const PROTECTED_PREFIXES = [
   "/discover",
   "/farmer",
   "/labour",
+  "/owner",
   "/work",
+  "/vehicles",
   "/bookings",
+  "/vehicle-bookings",
+  "/chat",
+  "/admin",
   "/auth/reset-password",
 ] as const;
 const GUEST_ONLY_PATHS = ["/login", "/register", "/forgot-password"] as const;

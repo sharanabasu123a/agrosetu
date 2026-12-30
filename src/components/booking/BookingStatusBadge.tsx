@@ -6,11 +6,10 @@ import {
   PlayCircle,
   XCircle,
 } from "lucide-react";
-import type { BookingStatus } from "@/types";
 import { Badge } from "@/components/ui/badge";
 
 export interface BookingStatusBadgeProps {
-  status: BookingStatus;
+  status: string;
   label: string;
 }
 
@@ -19,18 +18,18 @@ export default function BookingStatusBadge({
   label,
 }: BookingStatusBadgeProps) {
   const variant =
-    status === "completed" || status === "confirmed"
+    status === "completed" || status === "confirmed" || status === "accepted"
       ? "secondary"
-      : status === "cancelled" || status === "disputed"
+      : status === "cancelled" || status === "disputed" || status === "rejected"
         ? "destructive"
         : status === "in_progress"
           ? "default"
           : "outline";
 
   const Icon =
-    status === "pending_confirmation"
+    status === "pending_confirmation" || status === "pending"
       ? Clock
-      : status === "confirmed"
+      : status === "confirmed" || status === "accepted"
         ? CalendarCheck
         : status === "in_progress"
           ? PlayCircle

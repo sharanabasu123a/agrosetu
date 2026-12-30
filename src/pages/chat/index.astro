@@ -1,0 +1,49 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import ConversationListClient from "@/components/chat/ConversationListClient";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchMyConversations } from "@/services/chat";
+import { getChatDictionary } from "@/lib/i18n/chat";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || !role || !["farmer", "labour", "vehicle_owner", "admin"].includes(role)) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+const conversations = supabaseConfigured
+  ? (
+      await fetchMyConversations(
+        createSupabaseServerClient({
+          request: Astro.request,
+          cookies: Astro.cookies,
+        })
+      )
+    ).conversations
+  : [];
+
+const dict = getChatDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${dict.list.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <ConversationListClient
+      client:load
+      viewerId={profile.id}
+      viewerRole={role}
+      initialConversations={conversations}
+      initialLanguage={lang}
+      supabaseConfigured={supabaseConfigured}
+    />
+  </main>
+</BaseLayout>

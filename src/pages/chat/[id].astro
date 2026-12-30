@@ -1,0 +1,66 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import ChatRoomClient from "@/components/chat/ChatRoomClient";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  fetchConversationDetail,
+  fetchConversationMessages,
+} from "@/services/chat";
+import { CHAT_PAGE_LIMIT } from "@/lib/chat/validation";
+import { getChatDictionary } from "@/lib/i18n/chat";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+const conversationId = Astro.params.id;
+
+if (!profile || !role || !["farmer", "labour", "vehicle_owner", "admin"].includes(role)) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+if (!conversationId || !supabaseConfigured) {
+  return Astro.redirect("/chat", 302);
+}
+
+const supabase = createSupabaseServerClient({
+  request: Astro.request,
+  cookies: Astro.cookies,
+});
+
+const [detailRes, messagesRes] = await Promise.all([
+  fetchConversationDetail(supabase, conversationId),
+  fetchConversationMessages(supabase, conversationId, { limit: CHAT_PAGE_LIMIT }),
+]);
+
+if (detailRes.error || !detailRes.detail) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const dict = getChatDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout
+  title={`${detailRes.detail.counterpart_name} — ${dict.nav.messages} — ${authDict.brandName}`}
+  lang={lang}
+>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <ChatRoomClient
+      client:load
+      initialDetail={detailRes.detail}
+      initialMessages={messagesRes.messages}
+      initialHasMore={messagesRes.hasMore}
+      initialNextCursor={messagesRes.nextCursor}
+      viewerId={profile.id}
+      initialLanguage={lang}
+      supabaseConfigured={supabaseConfigured}
+    />
+  </main>
+</BaseLayout>

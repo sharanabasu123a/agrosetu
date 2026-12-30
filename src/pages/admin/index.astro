@@ -1,0 +1,50 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import AdminOverviewClient from "@/components/admin/AdminOverviewClient";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  EMPTY_ADMIN_DASHBOARD_SUMMARY,
+  fetchAdminDashboardSummary,
+} from "@/services/admin";
+import { getAdminDictionary } from "@/lib/i18n/admin";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || role !== "admin") {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+let summary = EMPTY_ADMIN_DASHBOARD_SUMMARY;
+
+if (supabaseConfigured) {
+  const supabase = createSupabaseServerClient({
+    request: Astro.request,
+    cookies: Astro.cookies,
+  });
+  const res = await fetchAdminDashboardSummary(supabase);
+  summary = res.summary;
+}
+
+const dict = getAdminDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${dict.overview.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <AdminOverviewClient
+      client:load
+      initialSummary={summary}
+      supabaseConfigured={supabaseConfigured}
+      language={lang}
+    />
+  </main>
+</BaseLayout>

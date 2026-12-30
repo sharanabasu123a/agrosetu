@@ -1,0 +1,48 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import VehicleDiscoveryWorkspace from "@/components/vehicles/VehicleDiscoveryWorkspace";
+import { getVehicleDictionary } from "@/lib/i18n/vehicles";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+import { getDiscoveryDictionary } from "@/lib/i18n/discovery";
+import { isSupabaseConfigured } from "@/lib/supabase";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || (role !== "farmer" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const dict = getVehicleDictionary(lang);
+const authDict = getAuthDictionary(lang);
+const discoveryDict = getDiscoveryDictionary(lang);
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+
+const farmerLabel =
+  profile.location_label ||
+  [profile.village, profile.taluk, profile.district, profile.state]
+    .filter(Boolean)
+    .join(", ") ||
+  discoveryDict.locationSummary.myProfileCenter;
+---
+
+<BaseLayout title={`${dict.discovery.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <VehicleDiscoveryWorkspace
+      client:load
+      initialLanguage={lang}
+      supabaseConfigured={supabaseConfigured}
+      farmerLocation={{
+        latitude: profile.latitude,
+        longitude: profile.longitude,
+        label: farmerLabel,
+      }}
+    />
+  </main>
+</BaseLayout>

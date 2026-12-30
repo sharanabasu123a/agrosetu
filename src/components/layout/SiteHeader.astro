@@ -4,6 +4,9 @@ import { getAuthDictionary } from "@/lib/i18n/auth";
 import { getDiscoveryDictionary } from "@/lib/i18n/discovery";
 import { getWorkDictionary } from "@/lib/i18n/work";
 import { getBookingDictionary } from "@/lib/i18n/booking";
+import { getChatDictionary } from "@/lib/i18n/chat";
+import { getVehicleDictionary } from "@/lib/i18n/vehicles";
+import { getAdminDictionary } from "@/lib/i18n/admin";
 import { getRoleHomePath } from "@/lib/auth/roles";
 import LanguageToggle from "@/components/auth/LanguageToggle";
 import LogoutButton from "@/components/auth/LogoutButton";
@@ -18,6 +21,9 @@ const dict = getAuthDictionary(lang);
 const discoveryDict = getDiscoveryDictionary(lang);
 const workDict = getWorkDictionary(lang);
 const bookingDict = getBookingDictionary(lang);
+const chatDict = getChatDictionary(lang);
+const vehicleDict = getVehicleDictionary(lang);
+const adminDict = getAdminDictionary(lang);
 const dashboardPath = role ? getRoleHomePath(role) : "/dashboard";
 const roleLabel = role ? dict.roles[role].label : null;
 ---
@@ -39,7 +45,25 @@ const roleLabel = role ? dict.roles[role].label : null;
               {dict.nav.dashboard}
             </a>
             {
-              role === "farmer" || role === "admin" ? (
+              role === "admin" ? (
+                <>
+                  <a href="/admin/verifications" class="transition-colors hover:text-foreground">
+                    {adminDict.nav.verifications}
+                  </a>
+                  <a href="/admin/reports" class="transition-colors hover:text-foreground">
+                    {adminDict.nav.reports}
+                  </a>
+                  <a href="/admin/disputes" class="transition-colors hover:text-foreground">
+                    {adminDict.nav.disputes}
+                  </a>
+                  <a href="/admin/fraud-alerts" class="transition-colors hover:text-foreground">
+                    {adminDict.nav.fraudAlerts}
+                  </a>
+                </>
+              ) : null
+            }
+            {
+              role === "farmer" ? (
                 <>
                   <a href="/discover/labour" class="transition-colors hover:text-foreground">
                     {discoveryDict.navLink}
@@ -49,6 +73,30 @@ const roleLabel = role ? dict.roles[role].label : null;
                   </a>
                   <a href="/farmer/bookings" class="transition-colors hover:text-foreground">
                     {bookingDict.nav.bookings}
+                  </a>
+                  <a href="/farmer/vehicles" class="transition-colors hover:text-foreground">
+                    {vehicleDict.nav.findVehicles}
+                  </a>
+                  <a href="/farmer/vehicle-bookings" class="transition-colors hover:text-foreground">
+                    {vehicleDict.nav.farmerRentals}
+                  </a>
+                  <a href="/chat" class="transition-colors hover:text-foreground">
+                    {chatDict.nav.messages}
+                  </a>
+                </>
+              ) : null
+            }
+            {
+              role === "vehicle_owner" ? (
+                <>
+                  <a href="/owner/vehicles" class="transition-colors hover:text-foreground">
+                    {vehicleDict.nav.myVehicles}
+                  </a>
+                  <a href="/owner/vehicle-bookings" class="transition-colors hover:text-foreground">
+                    {vehicleDict.nav.ownerBookings}
+                  </a>
+                  <a href="/chat" class="transition-colors hover:text-foreground">
+                    {chatDict.nav.messages}
                   </a>
                 </>
               ) : null
@@ -64,6 +112,9 @@ const roleLabel = role ? dict.roles[role].label : null;
                   </a>
                   <a href="/labour/bookings" class="transition-colors hover:text-foreground">
                     {bookingDict.nav.bookings}
+                  </a>
+                  <a href="/chat" class="transition-colors hover:text-foreground">
+                    {chatDict.nav.messages}
                   </a>
                 </>
               ) : null

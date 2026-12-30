@@ -2,10 +2,16 @@ import type { APIRoute } from "astro";
 import type { EmailOtpType } from "@supabase/supabase-js";
 import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
 import { sanitizeRedirectPath } from "@/lib/auth/rbac";
+import { validateRequestHostHeaders } from "@/lib/security/origin";
 
 export const prerender = false;
 
 export const GET: APIRoute = async ({ request, cookies, url, redirect }) => {
+  const hostCheck = validateRequestHostHeaders({ request, url });
+  if (!hostCheck.ok) {
+    return new Response("Untrusted host header.", { status: 400 });
+  }
+
   const safeNext = sanitizeRedirectPath(url.searchParams.get("next"), "/dashboard");
 
   if (!isSupabaseConfigured()) {

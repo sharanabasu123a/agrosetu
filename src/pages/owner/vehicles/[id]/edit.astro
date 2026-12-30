@@ -1,0 +1,68 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import VehicleForm from "@/components/vehicles/VehicleForm";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import {
+  fetchOwnerPrivateDocs,
+  resolveSignedBucketUrls,
+  VEHICLE_PHOTOS_BUCKET,
+} from "@/services/vehicles";
+import { getVehicleDictionary } from "@/lib/i18n/vehicles";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+const vehicleId = Astro.params.id;
+
+if (!profile || (role !== "vehicle_owner" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+if (!vehicleId || !supabaseConfigured) {
+  return Astro.redirect("/owner/vehicles", 302);
+}
+
+const supabase = createSupabaseServerClient({
+  request: Astro.request,
+  cookies: Astro.cookies,
+});
+
+const { data: vehicle } = await supabase
+  .from("vehicles")
+  .select("*")
+  .eq("id", vehicleId)
+  .maybeSingle();
+
+if (!vehicle || (vehicle.owner_id !== profile.id && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const [photos, privateDocs] = await Promise.all([
+  resolveSignedBucketUrls(supabase, VEHICLE_PHOTOS_BUCKET, vehicle.photo_paths ?? []),
+  fetchOwnerPrivateDocs(supabase, vehicle.owner_id, vehicle.id),
+]);
+
+const dict = getVehicleDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${dict.form.editTitle} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <VehicleForm
+      client:load
+      mode="edit"
+      initialVehicle={vehicle}
+      initialPhotos={photos}
+      initialPrivateDocs={privateDocs}
+      supabaseConfigured={supabaseConfigured}
+      initialLanguage={lang}
+    />
+  </main>
+</BaseLayout>

@@ -12,6 +12,7 @@
     "astro": "astro",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:staging": "vitest run tests/staging/live-supabase.test.ts",
     "test:watch": "vitest"
   },
   "dependencies": {

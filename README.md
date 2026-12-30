@@ -30,6 +30,17 @@ Agricultural services, geospatial discovery, and booking platform built on a fix
 - **Farmer & Labourer Booking Dashboards (`/farmer/bookings`, `/labour/bookings`, `/bookings/[id]`):** Auto-creation on application acceptance into `pending_confirmation`, mutual booking confirmation, decline/cancel with mandatory reason, starting/completing/disputing work (`pending_confirmation`, `confirmed`, `in_progress`, `completed`, `cancelled`, `disputed`), Upcoming/Active/Completed/Cancelled filters, counterpart public profile & privacy-gated contact/coordinates, confirmation dialogs, and EN/KN support.
 - **Database Concurrency, Audit & Notifications:** Lock-ordered transactional RPC (`transition_booking_status`), `booking_events` audit timeline, deduplicated persistent `notifications` (`uq_notifications_recipient_dedupe`), strict `FORCE ROW LEVEL SECURITY` participant-only policies, and Supabase Realtime updates.
 
+### Phase 6: Smart Chat & Messaging System
+- **Booking-Linked 1:1 Conversations (`/chat`, `/chat/[id]`):** Strictly linked to `work_bookings` with unique constraint preventing duplicate conversations per booking; active/upcoming bookings allow messaging while completed/cancelled bookings stay read-only.
+- **Realtime, Attachments & Safety:** Paginated history, Supabase Realtime updates for messages/read-receipts/booking changes, optimistic sending with safe rollback on failure, private `chat-attachments` Storage bucket with magic-byte checks and participant-only signed URLs, per-sender DB & API rate limiting, user blocking, admin-only moderation `evidence_snapshot` reporting, and deduped message-content-free notifications.
+
+### Phase 7: Vehicle Marketplace & Rental Booking System
+- **Vehicle Owner Fleet & Rentals (`/owner/vehicles`, `/owner/vehicles/new`, `/owner/vehicles/[id]/edit`, `/owner/vehicle-bookings`):** Create/edit/pause/reactivate/delete listings across 7 machinery categories, MapLibre operating radius & pricing, signed private `vehicle-photos`, owner/admin-only private registration documents (`vehicle-documents`, `vehicle_private_documents`), and rental request acceptance/rejection/lifecycle controls.
+- **Farmer Vehicle Discovery & Bookings (`/farmer/vehicles`, `/vehicles/[id]`, `/farmer/vehicle-bookings`, `/vehicle-bookings/[id]`):** Spatial vehicle search with custom Village/Taluk/District/State/Map selection, category & pricing unit filters, approximate location masking, non-overlapping rental requests (`vehicle_bookings` + `excl_vehicle_bookings_no_overlap` & `vehicles FOR UPDATE`), deduped rental notifications, and polymorphic vehicle booking chat integration.
+
+### Phase 8: Admin Dashboard, Verification, Moderation & Fraud Protection
+- **Protected Admin Console (`/admin`, `/admin/users`, `/admin/verifications`, `/admin/vehicles`, `/admin/reports`, `/admin/disputes`, `/admin/fraud-alerts`, `/admin/audit-logs`):** Real PostgreSQL oversight KPIs, user moderation (with self-protection & masked phone numbers), multi-role verification workflows (`verification_requests`, private `verification-documents` storage), audited short-lived signed URLs for vehicle documents (`vehicle-documents`), immutable chat report evidence inspection, booking dispute resolution reusing existing Phase 5/7 `resolve_complete` and `resolve_cancel` RPCs, explainable rule-based fraud signals with false-positive dismissal, and append-only trigger-locked `admin_audit_logs`.
+
 ## Getting Started
 
 1. Copy `.env.example` to `.env` and populate your Supabase credentials:

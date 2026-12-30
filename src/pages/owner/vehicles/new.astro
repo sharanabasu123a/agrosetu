@@ -1,0 +1,45 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import VehicleForm from "@/components/vehicles/VehicleForm";
+import { getVehicleDictionary } from "@/lib/i18n/vehicles";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+import { isSupabaseConfigured } from "@/lib/supabase";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || (role !== "vehicle_owner" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const dict = getVehicleDictionary(lang);
+const authDict = getAuthDictionary(lang);
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+---
+
+<BaseLayout title={`${dict.form.createTitle} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <VehicleForm
+      client:load
+      mode="create"
+      supabaseConfigured={supabaseConfigured}
+      initialLanguage={lang}
+      defaultRegion={{
+        state: profile.state,
+        district: profile.district,
+        taluk: profile.taluk,
+        village: profile.village,
+        latitude: profile.latitude,
+        longitude: profile.longitude,
+        locationLabel: profile.location_label,
+        serviceRadiusKm: profile.service_radius_km,
+      }}
+    />
+  </main>
+</BaseLayout>

@@ -23,6 +23,10 @@ export interface SelectedSearchLocation {
   label: string;
   radiusKm: number;
   isCustom: boolean;
+  state?: string;
+  district?: string;
+  taluk?: string;
+  village?: string;
 }
 
 export interface SearchLocationDialogProps {
@@ -409,6 +413,10 @@ export default function SearchLocationDialog({
                 label: customLabel,
                 radiusKm,
                 isCustom: true,
+                state: selectedState || undefined,
+                district: selectedDistrict || undefined,
+                taluk: selectedTaluk || undefined,
+                village: selectedVillage || undefined,
               });
               onClose();
             }}

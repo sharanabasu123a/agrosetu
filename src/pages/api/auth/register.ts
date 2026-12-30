@@ -5,6 +5,7 @@ import {
   validatePhoneRegisterInput,
 } from "@/lib/auth/validation";
 import { getRoleHomePath } from "@/lib/auth/roles";
+import { buildTrustedCallbackUrl } from "@/lib/security/origin";
 import { fetchUserProfile } from "@/services/auth";
 
 export const prerender = false;
@@ -67,7 +68,18 @@ export const POST: APIRoute = async ({ request, cookies, url }) => {
   const { fullName, email, phone, district, password, role, preferredLanguage } =
     validated.data;
 
-  const callbackUrl = new URL("/auth/callback", url.origin).toString();
+  const callbackResolution = buildTrustedCallbackUrl({
+    path: "/auth/callback",
+    request,
+    url,
+  });
+  if (!callbackResolution.ok) {
+    return Response.json(
+      { error: "Untrusted application origin." },
+      { status: 400 }
+    );
+  }
+  const callbackUrl = callbackResolution.callbackUrl;
 
   const { data, error } = await supabase.auth.signUp({
     email,

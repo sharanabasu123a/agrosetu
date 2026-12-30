@@ -17,6 +17,7 @@ import FarmerProfileForm from "@/components/profile/FarmerProfileForm";
 import LabourProfileForm from "@/components/profile/LabourProfileForm";
 import VehicleOwnerProfileForm from "@/components/profile/VehicleOwnerProfileForm";
 import AccountSettingsCard from "@/components/profile/AccountSettingsCard";
+import UserVerificationCard from "@/components/profile/UserVerificationCard";
 import LanguageToggle from "@/components/auth/LanguageToggle";
 import { cn } from "@/lib/utils";
 
@@ -154,11 +155,14 @@ export default function ProfileManager({
       ) : null}
 
       {activeTab === "account" ? (
-        <AccountSettingsCard
-          profile={profile}
-          language={language}
-          onLanguageChange={setLanguage}
-        />
+        <div className="space-y-6">
+          <UserVerificationCard profile={profile} language={language} />
+          <AccountSettingsCard
+            profile={profile}
+            language={language}
+            onLanguageChange={setLanguage}
+          />
+        </div>
       ) : null}
     </div>
   );

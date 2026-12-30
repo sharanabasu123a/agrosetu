@@ -126,6 +126,9 @@ describe("Authentication UI components", () => {
       service_radius_km: 15,
       role_verified: false,
       is_active: true,
+      suspended_reason: null,
+      suspended_at: null,
+      suspended_by: null,
       created_at: "2026-12-29T00:00:00Z",
       updated_at: "2026-12-29T00:00:00Z",
     };

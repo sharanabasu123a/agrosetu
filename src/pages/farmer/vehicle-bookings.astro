@@ -1,0 +1,56 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import VehicleBookingsDashboard from "@/components/vehicles/VehicleBookingsDashboard";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchMyVehicleBookings } from "@/services/vehicles";
+import { fetchMyNotifications } from "@/services/booking";
+import { getVehicleDictionary } from "@/lib/i18n/vehicles";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || (role !== "farmer" && role !== "admin")) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+let bookings: Awaited<ReturnType<typeof fetchMyVehicleBookings>>["bookings"] = [];
+let notifications: Awaited<ReturnType<typeof fetchMyNotifications>>["notifications"] = [];
+
+if (supabaseConfigured) {
+  const supabase = createSupabaseServerClient({
+    request: Astro.request,
+    cookies: Astro.cookies,
+  });
+  const [bRes, nRes] = await Promise.all([
+    fetchMyVehicleBookings(supabase, "all"),
+    fetchMyNotifications(supabase, profile.id),
+  ]);
+  bookings = bRes.bookings;
+  notifications = nRes.notifications;
+}
+
+const dict = getVehicleDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${dict.bookings.farmerTitle} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <VehicleBookingsDashboard
+      client:load
+      viewerId={profile.id}
+      viewerRole={role}
+      initialBookings={bookings}
+      initialNotifications={notifications}
+      initialLanguage={lang}
+      supabaseConfigured={supabaseConfigured}
+    />
+  </main>
+</BaseLayout>

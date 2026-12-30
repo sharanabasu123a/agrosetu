@@ -9,7 +9,7 @@ if (!role) {
 }
 
 if (role === "admin") {
-  return Astro.redirect("/dashboard/farmer", 302);
+  return Astro.redirect("/admin", 302);
 }
 
 return Astro.redirect(getRoleHomePath(role), 302);

@@ -1,0 +1,46 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import AdminReportsClient from "@/components/admin/AdminReportsClient";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchAdminChatReports } from "@/services/admin";
+import { getAdminDictionary } from "@/lib/i18n/admin";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || role !== "admin") {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+let reports: Awaited<ReturnType<typeof fetchAdminChatReports>>["reports"] = [];
+
+if (supabaseConfigured) {
+  const supabase = createSupabaseServerClient({
+    request: Astro.request,
+    cookies: Astro.cookies,
+  });
+  const res = await fetchAdminChatReports(supabase, {});
+  reports = res.reports;
+}
+
+const dict = getAdminDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${dict.reports.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <AdminReportsClient
+      client:load
+      initialReports={reports}
+      language={lang}
+    />
+  </main>
+</BaseLayout>

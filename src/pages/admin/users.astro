@@ -1,0 +1,47 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import AdminUsersClient from "@/components/admin/AdminUsersClient";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchAdminUsers } from "@/services/admin";
+import { getAdminDictionary } from "@/lib/i18n/admin";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+
+if (!profile || role !== "admin") {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+let users: Awaited<ReturnType<typeof fetchAdminUsers>>["users"] = [];
+
+if (supabaseConfigured) {
+  const supabase = createSupabaseServerClient({
+    request: Astro.request,
+    cookies: Astro.cookies,
+  });
+  const res = await fetchAdminUsers(supabase, {});
+  users = res.users;
+}
+
+const dict = getAdminDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${dict.users.title} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <AdminUsersClient
+      client:load
+      initialUsers={users}
+      currentAdminId={profile.id}
+      language={lang}
+    />
+  </main>
+</BaseLayout>

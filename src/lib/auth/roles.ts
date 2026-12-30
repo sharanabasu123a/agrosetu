@@ -17,7 +17,7 @@ export const ROLE_HOME_PATHS: Record<UserRole, string> = {
   farmer: "/dashboard/farmer",
   labour: "/dashboard/labour",
   vehicle_owner: "/dashboard/vehicle-owner",
-  admin: "/dashboard",
+  admin: "/admin",
 };
 
 export function isSignupRole(value: unknown): value is SignupRole {

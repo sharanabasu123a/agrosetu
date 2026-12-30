@@ -1,0 +1,62 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import SiteHeader from "@/components/layout/SiteHeader.astro";
+import VehicleBookingDetailClient from "@/components/vehicles/VehicleBookingDetailClient";
+import { createSupabaseServerClient, isSupabaseConfigured } from "@/lib/supabase";
+import { fetchVehicleBookingDetail } from "@/services/vehicles";
+import { getVehicleDictionary } from "@/lib/i18n/vehicles";
+import { getAuthDictionary } from "@/lib/i18n/auth";
+
+export const prerender = false;
+
+const profile = Astro.locals.profile;
+const role = Astro.locals.role;
+const lang = Astro.locals?.lang ?? "en";
+const bookingId = Astro.params.id;
+
+if (!profile || !role || !["farmer", "vehicle_owner", "admin"].includes(role)) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const supabaseConfigured = Astro.locals?.supabaseConfigured ?? isSupabaseConfigured();
+if (!bookingId || !supabaseConfigured) {
+  return Astro.redirect(
+    role === "vehicle_owner" ? "/owner/vehicle-bookings" : "/farmer/vehicle-bookings",
+    302
+  );
+}
+
+const supabase = createSupabaseServerClient({
+  request: Astro.request,
+  cookies: Astro.cookies,
+});
+
+const { detail, events, error } = await fetchVehicleBookingDetail(
+  supabase,
+  bookingId,
+  profile.id
+);
+
+if (error || !detail) {
+  return Astro.redirect("/unauthorized", 302);
+}
+
+const dict = getVehicleDictionary(lang);
+const authDict = getAuthDictionary(lang);
+---
+
+<BaseLayout title={`${detail.vehicle_title} — ${dict.bookings.viewDetails} — ${authDict.brandName}`} lang={lang}>
+  <SiteHeader />
+
+  <main class="flex-1 px-4 py-8 sm:px-6">
+    <VehicleBookingDetailClient
+      client:load
+      initialDetail={detail}
+      initialEvents={events}
+      viewerRole={role}
+      viewerId={profile.id}
+      initialLanguage={lang}
+      supabaseConfigured={supabaseConfigured}
+    />
+  </main>
+</BaseLayout>

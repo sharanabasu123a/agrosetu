@@ -25,6 +25,7 @@ import {
 } from "@/lib/booking/validation";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { getBookingDictionary } from "@/lib/i18n/booking";
+import { getChatDictionary } from "@/lib/i18n/chat";
 import { getProfileDictionary } from "@/lib/i18n/profile";
 import { getWorkDictionary } from "@/lib/i18n/work";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -41,6 +42,7 @@ import LanguageToggle from "@/components/auth/LanguageToggle";
 import AgroMapPreview from "@/components/map/AgroMapPreview";
 import BookingStatusBadge from "./BookingStatusBadge";
 import BookingActionDialog from "./BookingActionDialog";
+import OpenBookingChatButton from "@/components/chat/OpenBookingChatButton";
 
 export interface BookingDetailClientProps {
   initialDetail: BookingDetailRow;
@@ -68,6 +70,7 @@ export default function BookingDetailClient({
   const [dialogAction, setDialogAction] = useState<BookingAction | null>(null);
 
   const dict = getBookingDictionary(language);
+  const chatDict = getChatDictionary(language);
   const workDict = getWorkDictionary(language);
   const profileDict = getProfileDictionary(language);
 
@@ -194,6 +197,11 @@ export default function BookingDetailClient({
           <Button asChild variant="ghost" size="sm">
             <a href={`/work/${detail.work_post_id}`}>{dict.detail.viewWorkPost}</a>
           </Button>
+          <OpenBookingChatButton
+            bookingId={detail.id}
+            bookingStatus={detail.status}
+            label={chatDict.list.openChat}
+          />
         </div>
 
         <LanguageToggle language={language} onChange={setLanguage} />

@@ -26,6 +26,7 @@ import {
 } from "@/lib/booking/validation";
 import { getSupabaseBrowserClient } from "@/lib/supabase";
 import { getBookingDictionary } from "@/lib/i18n/booking";
+import { getChatDictionary } from "@/lib/i18n/chat";
 import { getProfileDictionary } from "@/lib/i18n/profile";
 import { getWorkDictionary } from "@/lib/i18n/work";
 import { Alert, AlertDescription } from "@/components/ui/alert";
@@ -42,6 +43,7 @@ import LanguageToggle from "@/components/auth/LanguageToggle";
 import BookingStatusBadge from "./BookingStatusBadge";
 import BookingActionDialog from "./BookingActionDialog";
 import BookingNotificationsPanel from "./BookingNotificationsPanel";
+import OpenBookingChatButton from "@/components/chat/OpenBookingChatButton";
 
 export interface BookingDashboardProps {
   viewerId: string;
@@ -85,6 +87,7 @@ export default function BookingDashboard({
   }>({ open: false, booking: null, action: null });
 
   const dict = getBookingDictionary(language);
+  const chatDict = getChatDictionary(language);
   const workDict = getWorkDictionary(language);
   const profileDict = getProfileDictionary(language);
 
@@ -455,6 +458,12 @@ export default function BookingDashboard({
                         {dict.dashboard.viewDetails}
                       </a>
                     </Button>
+
+                    <OpenBookingChatButton
+                      bookingId={booking.id}
+                      bookingStatus={booking.status}
+                      label={chatDict.list.openChat}
+                    />
 
                     {actions.map((action) => (
                       <Button
