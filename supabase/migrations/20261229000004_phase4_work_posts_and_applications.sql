@@ -169,17 +169,18 @@ create trigger trg_work_bookings_updated_at
   execute function public.set_updated_at();
 
 -- 5. Enforce valid work_post state transitions and capacity invariants
+-- SECURITY INVOKER preserves caller role identity so `current_user` accurately reflects
+-- direct user updates vs trusted backend/RPC execution.
 create or replace function public.validate_work_post_write()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = public
 as $$
 declare
-  jwt_role text := coalesce(current_setting('request.jwt.claim.role', true), '');
+  caller_role text := current_user::text;
   is_backend boolean := (
-    current_user in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
-    or jwt_role = 'service_role'
+    caller_role in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
   );
   valid_transition boolean := false;
 begin
@@ -203,6 +204,11 @@ begin
       using errcode = '42501';
   end if;
 
+  if new.accepted_workers_count is distinct from old.accepted_workers_count and not is_backend then
+    raise exception 'Unauthorized: accepted_workers_count cannot be modified directly'
+      using errcode = '42501';
+  end if;
+
   if new.required_workers < new.accepted_workers_count then
     raise exception 'Required workers cannot be reduced below accepted worker count (%)' , new.accepted_workers_count
       using errcode = '23514';
@@ -218,7 +224,9 @@ begin
       else false
     end;
 
-    if not valid_transition and not is_backend and not public.current_user_is_admin() then
+    if not valid_transition
+       and not is_backend
+       and not (caller_role = 'authenticated' and public.current_user_is_admin()) then
       raise exception 'Invalid work post status transition from % to %', old.status, new.status
         using errcode = '22023';
     end if;

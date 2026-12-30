@@ -1,5 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
+import gitignoreText from "../../.gitignore?raw";
+import sqlRegressionTest from "../../supabase/tests/rls_trigger_security_test.sql?raw";
 import phase1Sql from "../../supabase/migrations/20261229000001_phase1_auth_profiles.sql?raw";
 import phase2Sql from "../../supabase/migrations/20261229000002_phase2_profiles_and_roles.sql?raw";
 import phase3Sql from "../../supabase/migrations/20261229000003_phase3_location_discovery.sql?raw";
@@ -209,5 +211,86 @@ describe("PostgreSQL RLS & migration security invariants", () => {
     expect(phase8Sql).toContain("dismissed_false_positive");
     expect(phase8Sql).toContain("submit_user_verification_request");
     expect(phase8Sql).toContain("Submitting documents or requests NEVER sets role_verified = true automatically");
+  });
+
+  it("prevents SECURITY DEFINER current_user bypass across all column and transition protection triggers", () => {
+    const triggerChecks: { sql: string; fnName: string }[] = [
+      { sql: phase1Sql, fnName: "protect_profile_privileged_columns" },
+      { sql: phase4Sql, fnName: "validate_work_post_write" },
+      { sql: phase7Sql, fnName: "protect_vehicle_privileged_columns" },
+      { sql: phase8Sql, fnName: "protect_profile_privileged_columns" },
+      { sql: phase8Sql, fnName: "protect_vehicle_doc_review_fields" },
+    ];
+
+    for (const { sql, fnName } of triggerChecks) {
+      const startIdx = sql.indexOf(`create or replace function public.${fnName}(`);
+      expect(startIdx).toBeGreaterThan(-1);
+      const bodySlice = sql.slice(startIdx, startIdx + 1200);
+
+      expect(bodySlice).toMatch(/security invoker/i);
+      expect(bodySlice).not.toMatch(/security definer/i);
+      expect(bodySlice).not.toMatch(/jwt_role/i);
+      expect(bodySlice).not.toMatch(/current_setting\('request\.jwt\.claim\.role'/i);
+      expect(bodySlice).toContain(
+        "caller_role in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')"
+      );
+    }
+
+    // Ensure Phase 4 work post trigger guards accepted_workers_count tampering
+    expect(phase4Sql).toContain("new.accepted_workers_count is distinct from old.accepted_workers_count and not is_backend");
+
+    // Ensure Phase 8 protects profile id and vehicle doc review fields on BEFORE INSERT OR UPDATE
+    const p8ProtectStart = phase8Sql.indexOf(
+      "create or replace function public.protect_profile_privileged_columns("
+    );
+    const p8ProtectSlice = phase8Sql.slice(p8ProtectStart, p8ProtectStart + 1600);
+    expect(p8ProtectSlice).toContain("new.id is distinct from old.id");
+    expect(phase8Sql).toContain("before insert or update on public.vehicle_private_documents");
+    expect(phase8Sql).toContain("new.review_status := 'pending'::public.vehicle_doc_review_status;");
+  });
+
+  it("revokes EXECUTE from PUBLIC and anon while preserving authenticated access and pinning helper search_path", () => {
+    // 1. Explicit PUBLIC + anon revocation and authenticated grant
+    expect(phase1Sql).toMatch(
+      /revoke all on function public\.current_user_is_admin\(\) from public, anon;\s*grant execute on function public\.current_user_is_admin\(\) to authenticated;/i
+    );
+    expect(phase2Sql).toMatch(
+      /revoke all on function public\.get_safe_profile_location\(uuid\) from public, anon;\s*grant execute on function public\.get_safe_profile_location\(uuid\) to authenticated;/i
+    );
+    expect(phase6Sql).toMatch(
+      /revoke all on function public\.is_conversation_participant\(uuid, uuid\) from public, anon;\s*grant execute on function public\.is_conversation_participant\(uuid, uuid\) to authenticated;/i
+    );
+    expect(phase7Sql).toMatch(
+      /revoke all on function public\.is_conversation_participant\(uuid, uuid\) from public, anon;\s*grant execute on function public\.is_conversation_participant\(uuid, uuid\) to authenticated;/i
+    );
+
+    // Guard against weaker single-target `from public;` revocations
+    expect(phase1Sql).not.toMatch(/revoke all on function public\.current_user_is_admin\(\) from public;/i);
+    expect(phase2Sql).not.toMatch(/revoke all on function public\.get_safe_profile_location\(uuid\) from public;/i);
+    expect(phase6Sql).not.toMatch(/revoke all on function public\.is_conversation_participant\(uuid, uuid\) from public;/i);
+
+    // 2. auth.uid() IS NULL rejection guard in get_safe_profile_location
+    const safeLocStart = phase2Sql.indexOf("create or replace function public.get_safe_profile_location(");
+    const safeLocEnd = phase2Sql.indexOf("revoke all on function public.get_safe_profile_location(");
+    const safeLocBody = phase2Sql.slice(safeLocStart, safeLocEnd);
+    expect(safeLocBody).toMatch(/if auth\.uid\(\) is null then/i);
+    expect(safeLocBody).toMatch(/errcode = '42501'/i);
+
+    // 3. Pin search_path = public on pure helper functions
+    const setUpdatedStart = phase1Sql.indexOf("create or replace function public.set_updated_at()");
+    expect(phase1Sql.slice(setUpdatedStart, setUpdatedStart + 250)).toMatch(/set search_path = public/i);
+
+    const workTermsStart = phase5Sql.indexOf("create or replace function public.build_work_terms_snapshot(");
+    expect(phase5Sql.slice(workTermsStart, workTermsStart + 350)).toMatch(/set search_path = public/i);
+
+    const maskPhoneStart = phase8Sql.indexOf("create or replace function public.mask_phone_number(");
+    expect(phase8Sql.slice(maskPhoneStart, maskPhoneStart + 350)).toMatch(/set search_path = public/i);
+    expect(phase8Sql).toContain("revoke all on function public.mask_phone_number(text) from public, anon;");
+
+    // 4. Repository hygiene & SQL regression script coverage
+    expect(gitignoreText).toContain("supabase/.temp/");
+
+    expect(sqlRegressionTest).toContain("has_function_privilege('anon'");
+    expect(sqlRegressionTest).toContain("has_function_privilege('authenticated'");
   });
 });

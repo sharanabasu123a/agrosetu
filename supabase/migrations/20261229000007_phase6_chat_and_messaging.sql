@@ -212,7 +212,7 @@ as $$
   );
 $$;
 
-revoke all on function public.is_conversation_participant(uuid, uuid) from public;
+revoke all on function public.is_conversation_participant(uuid, uuid) from public, anon;
 grant execute on function public.is_conversation_participant(uuid, uuid) to authenticated;
 
 -- 9. Strict Row Level Security on all Phase 6 tables

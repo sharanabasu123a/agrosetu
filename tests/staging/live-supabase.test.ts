@@ -379,14 +379,48 @@ describe.skipIf(!HAS_STAGING_ENV)(
           .from("vehicle-documents")
           .list(owner.id);
         expect(storageRes.data ?? []).toHaveLength(0);
+
+        // Anonymous RPC privilege denials + authenticated permission retention
+        const anonLocRes = await anonClient.rpc("get_safe_profile_location", {
+          target_user_id: farmer.id,
+        });
+        expect(anonLocRes.error).not.toBeNull();
+
+        const anonConvRes = await anonClient.rpc("is_conversation_participant", {
+          target_conversation_id: "00000000-0000-4000-8000-000000000001",
+          target_user_id: farmer.id,
+        });
+        expect(anonConvRes.error).not.toBeNull();
+
+        const anonAdminCheck = await anonClient.rpc("current_user_is_admin");
+        expect(anonAdminCheck.error).not.toBeNull();
+
+        const farmerLocRes = await farmer.client.rpc("get_safe_profile_location", {
+          target_user_id: farmer.id,
+        });
+        expect(farmerLocRes.error).toBeNull();
+
+        const farmerAdminCheck = await farmer.client.rpc("current_user_is_admin");
+        expect(farmerAdminCheck.error).toBeNull();
+        expect(farmerAdminCheck.data).toBe(false);
+
+        const adminSelfCheck = await admin.client.rpc("current_user_is_admin");
+        expect(adminSelfCheck.error).toBeNull();
+        expect(adminSelfCheck.data).toBe(true);
       },
       20_000
     );
 
     it(
-      "blocks role self-escalation and unauthorized admin RPC calls across farmer, labour, and owner",
+      "blocks role/id/active self-escalation for normal users while allowing safe updates, admin, and service-role operations",
       async () => {
         for (const actor of [farmer, labour, owner]) {
+          const { error: idErr } = await actor.client
+            .from("profiles")
+            .update({ id: admin.id } as never)
+            .eq("id", actor.id);
+          expect(idErr).not.toBeNull();
+
           const { error: roleErr } = await actor.client
             .from("profiles")
             .update({ role: "admin" } as never)
@@ -399,11 +433,63 @@ describe.skipIf(!HAS_STAGING_ENV)(
             .eq("id", actor.id);
           expect(verifErr).not.toBeNull();
 
+          const { error: activeErr } = await actor.client
+            .from("profiles")
+            .update({ is_active: false } as never)
+            .eq("id", actor.id);
+          expect(activeErr).not.toBeNull();
+
           const { error: summaryErr } = await actor.client.rpc(
             "get_admin_dashboard_summary"
           );
           expect(summaryErr).not.toBeNull();
         }
+
+        // Normal user IS permitted to update safe profile columns
+        const { error: safeUpdateErr } = await farmer.client
+          .from("profiles")
+          .update({ village: "Kirangoor" })
+          .eq("id", farmer.id);
+        expect(safeUpdateErr).toBeNull();
+
+        // Normal vehicle owner cannot directly self-verify a vehicle
+        const vId = await createIsolatedVehicle("Trigger Guard Tractor");
+        const { error: selfVerifyVehErr } = await owner.client
+          .from("vehicles")
+          .update({ registration_verified: true } as never)
+          .eq("id", vId);
+        expect(selfVerifyVehErr).not.toBeNull();
+
+        // Admin user can fetch dashboard summary and suspend/restore non-admin user
+        const adminSummary = await admin.client.rpc("get_admin_dashboard_summary");
+        expect(adminSummary.error).toBeNull();
+
+        const suspendRes = await admin.client.rpc("admin_set_user_suspension", {
+          target_user_id: secondLabour.id,
+          next_active: false,
+          reason_text: "Trigger admin test suspend",
+        });
+        expect(suspendRes.error).toBeNull();
+
+        const restoreRes = await admin.client.rpc("admin_set_user_suspension", {
+          target_user_id: secondLabour.id,
+          next_active: true,
+          reason_text: "Trigger admin test restore",
+        });
+        expect(restoreRes.error).toBeNull();
+
+        // Service-role client is allowed to manage privileged profile columns directly
+        const svcSet = await serviceClient
+          .from("profiles")
+          .update({ role_verified: true })
+          .eq("id", farmer.id);
+        expect(svcSet.error).toBeNull();
+
+        const svcReset = await serviceClient
+          .from("profiles")
+          .update({ role_verified: false })
+          .eq("id", farmer.id);
+        expect(svcReset.error).toBeNull();
       },
       25_000
     );

@@ -48,6 +48,7 @@ create index if not exists idx_profiles_district on public.profiles(district) wh
 create or replace function public.set_updated_at()
 returns trigger
 language plpgsql
+set search_path = public
 as $$
 begin
   new.updated_at := timezone('utc', now());
@@ -78,43 +79,50 @@ as $$
   );
 $$;
 
-revoke all on function public.current_user_is_admin() from public;
+revoke all on function public.current_user_is_admin() from public, anon;
 grant execute on function public.current_user_is_admin() to authenticated;
 
 -- 5. Helper: block unauthorized self-role escalation and privileged column tampering
+-- SECURITY INVOKER ensures `current_user` reflects the actual invoking SQL role
+-- (e.g. 'authenticated' or 'anon') rather than escalating to function owner 'postgres'.
 create or replace function public.protect_profile_privileged_columns()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = public
 as $$
 declare
-  jwt_role text := coalesce(current_setting('request.jwt.claim.role', true), '');
+  caller_role text := current_user::text;
   is_backend boolean := (
-    current_user in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
-    or jwt_role = 'service_role'
+    caller_role in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
   );
 begin
-  if not is_backend and not public.current_user_is_admin() then
-    if new.id is distinct from old.id then
-      raise exception 'Unauthorized: profile id cannot be changed'
-        using errcode = '42501';
-    end if;
+  if is_backend then
+    return new;
+  end if;
 
-    if new.role is distinct from old.role then
-      raise exception 'Unauthorized: users cannot change their own role'
-        using errcode = '42501';
-    end if;
+  if caller_role = 'authenticated' and public.current_user_is_admin() then
+    return new;
+  end if;
 
-    if new.role_verified is distinct from old.role_verified then
-      raise exception 'Unauthorized: users cannot self-verify roles'
-        using errcode = '42501';
-    end if;
+  if new.id is distinct from old.id then
+    raise exception 'Unauthorized: profile id cannot be changed'
+      using errcode = '42501';
+  end if;
 
-    if new.is_active is distinct from old.is_active then
-      raise exception 'Unauthorized: account active status cannot be self-modified'
-        using errcode = '42501';
-    end if;
+  if new.role is distinct from old.role then
+    raise exception 'Unauthorized: users cannot change their own role'
+      using errcode = '42501';
+  end if;
+
+  if new.role_verified is distinct from old.role_verified then
+    raise exception 'Unauthorized: users cannot self-verify roles'
+      using errcode = '42501';
+  end if;
+
+  if new.is_active is distinct from old.is_active then
+    raise exception 'Unauthorized: account active status cannot be self-modified'
+      using errcode = '42501';
   end if;
 
   return new;

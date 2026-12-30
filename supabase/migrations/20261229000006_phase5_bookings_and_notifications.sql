@@ -226,6 +226,7 @@ create or replace function public.build_work_terms_snapshot(
 returns text
 language sql
 immutable
+set search_path = public
 as $$
   select left(
     nullif(

@@ -315,11 +315,17 @@ returns table (
   longitude double precision,
   is_exact boolean
 )
-language sql
+language plpgsql
 stable
 security definer
 set search_path = public
 as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Authentication required' using errcode = '42501';
+  end if;
+
+  return query
   select
     p.id as user_id,
     p.state,
@@ -340,9 +346,10 @@ as $$
   from public.profiles p
   where p.id = target_user_id
     and p.is_active = true;
+end;
 $$;
 
-revoke all on function public.get_safe_profile_location(uuid) from public;
+revoke all on function public.get_safe_profile_location(uuid) from public, anon;
 grant execute on function public.get_safe_profile_location(uuid) to authenticated;
 
 -- 6. Private Supabase Storage bucket for profile photos (scoped strictly to {auth.uid()}/...)

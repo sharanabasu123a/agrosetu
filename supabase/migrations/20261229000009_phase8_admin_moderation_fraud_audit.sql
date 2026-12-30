@@ -86,36 +86,48 @@ create index if not exists idx_profiles_role_active_created
   on public.profiles (role, is_active, created_at desc);
 
 -- Strengthen profile privilege protection so ordinary users cannot alter suspension metadata
+-- SECURITY INVOKER preserves caller role identity ('authenticated' vs 'service_role'/'postgres').
 create or replace function public.protect_profile_privileged_columns()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = public
 as $$
+declare
+  caller_role text := current_user::text;
+  is_backend boolean := (
+    caller_role in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
+  );
 begin
-  if current_user in ('postgres', 'service_role', 'supabase_admin') then
+  if is_backend then
     return new;
   end if;
 
-  if not public.current_user_is_admin() then
-    if new.role is distinct from old.role then
-      raise exception 'Unauthorized role modification'
-        using errcode = '42501';
-    end if;
-    if new.role_verified is distinct from old.role_verified then
-      raise exception 'Unauthorized verification modification'
-        using errcode = '42501';
-    end if;
-    if new.is_active is distinct from old.is_active then
-      raise exception 'Unauthorized account status modification'
-        using errcode = '42501';
-    end if;
-    if new.suspended_reason is distinct from old.suspended_reason
-       or new.suspended_at is distinct from old.suspended_at
-       or new.suspended_by is distinct from old.suspended_by then
-      raise exception 'Unauthorized account suspension modification'
-        using errcode = '42501';
-    end if;
+  if caller_role = 'authenticated' and public.current_user_is_admin() then
+    return new;
+  end if;
+
+  if new.id is distinct from old.id then
+    raise exception 'Unauthorized: profile id cannot be changed'
+      using errcode = '42501';
+  end if;
+  if new.role is distinct from old.role then
+    raise exception 'Unauthorized role modification'
+      using errcode = '42501';
+  end if;
+  if new.role_verified is distinct from old.role_verified then
+    raise exception 'Unauthorized verification modification'
+      using errcode = '42501';
+  end if;
+  if new.is_active is distinct from old.is_active then
+    raise exception 'Unauthorized account status modification'
+      using errcode = '42501';
+  end if;
+  if new.suspended_reason is distinct from old.suspended_reason
+     or new.suspended_at is distinct from old.suspended_at
+     or new.suspended_by is distinct from old.suspended_by then
+    raise exception 'Unauthorized account suspension modification'
+      using errcode = '42501';
   end if;
 
   return new;
@@ -151,30 +163,43 @@ create trigger trg_protect_chat_report_evidence
   for each row
   execute function public.protect_chat_report_evidence();
 
--- Prevent ordinary users from changing vehicle document review fields
+-- Prevent ordinary users from inserting or changing vehicle document review fields
 create or replace function public.protect_vehicle_doc_review_fields()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = public
 as $$
+declare
+  caller_role text := current_user::text;
+  is_backend boolean := (
+    caller_role in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
+  );
 begin
-  if current_user in ('postgres', 'service_role', 'supabase_admin') then
+  if is_backend then
     return new;
   end if;
 
-  if not public.current_user_is_admin() then
-    raise exception 'Unauthorized vehicle document moderation modification'
-      using errcode = '42501';
+  if caller_role = 'authenticated' and public.current_user_is_admin() then
+    return new;
   end if;
 
-  return new;
+  if tg_op = 'INSERT' then
+    new.review_status := 'pending'::public.vehicle_doc_review_status;
+    new.review_notes := null;
+    new.reviewed_by := null;
+    new.reviewed_at := null;
+    return new;
+  end if;
+
+  raise exception 'Unauthorized vehicle document moderation modification'
+    using errcode = '42501';
 end;
 $$;
 
 drop trigger if exists trg_protect_vehicle_doc_review_fields on public.vehicle_private_documents;
 create trigger trg_protect_vehicle_doc_review_fields
-  before update on public.vehicle_private_documents
+  before insert or update on public.vehicle_private_documents
   for each row
   execute function public.protect_vehicle_doc_review_fields();
 
@@ -185,6 +210,7 @@ create or replace function public.mask_phone_number(raw_phone text)
 returns text
 language sql
 immutable
+set search_path = public
 as $$
   select case
     when raw_phone is null or char_length(trim(raw_phone)) < 4 then null
@@ -192,6 +218,8 @@ as $$
     else left(trim(raw_phone), 3) || '•••••' || right(trim(raw_phone), 4)
   end;
 $$;
+
+revoke all on function public.mask_phone_number(text) from public, anon;
 
 create or replace function public.emit_admin_user_notification(
   target_recipient_id uuid,

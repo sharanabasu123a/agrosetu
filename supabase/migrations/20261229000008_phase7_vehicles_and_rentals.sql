@@ -105,30 +105,37 @@ create trigger trg_vehicles_updated_at
   execute function public.set_updated_at();
 
 -- Prevent vehicle owners from escalating registration_verified or altering owner_id
+-- SECURITY INVOKER preserves caller role identity so direct 'authenticated' calls
+-- cannot bypass checks as function owner 'postgres'.
 create or replace function public.protect_vehicle_privileged_columns()
 returns trigger
 language plpgsql
-security definer
+security invoker
 set search_path = public
 as $$
 declare
-  jwt_role text := coalesce(current_setting('request.jwt.claim.role', true), '');
+  caller_role text := current_user::text;
   is_backend boolean := (
-    current_user in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
-    or jwt_role = 'service_role'
+    caller_role in ('postgres', 'supabase_admin', 'supabase_auth_admin', 'service_role')
   );
 begin
-  if not is_backend and not public.current_user_is_admin() then
-    if tg_op = 'INSERT' then
-      new.registration_verified := false;
-    else
-      if new.owner_id is distinct from old.owner_id then
-        raise exception 'Unauthorized: vehicle owner cannot be changed' using errcode = '42501';
-      end if;
-      if new.registration_verified is distinct from old.registration_verified then
-        raise exception 'Unauthorized: vehicle registration verification status cannot be self-modified'
-          using errcode = '42501';
-      end if;
+  if is_backend then
+    return new;
+  end if;
+
+  if caller_role = 'authenticated' and public.current_user_is_admin() then
+    return new;
+  end if;
+
+  if tg_op = 'INSERT' then
+    new.registration_verified := false;
+  else
+    if new.owner_id is distinct from old.owner_id then
+      raise exception 'Unauthorized: vehicle owner cannot be changed' using errcode = '42501';
+    end if;
+    if new.registration_verified is distinct from old.registration_verified then
+      raise exception 'Unauthorized: vehicle registration verification status cannot be self-modified'
+        using errcode = '42501';
     end if;
   end if;
   return new;
@@ -1854,6 +1861,9 @@ as $$
       )
   );
 $$;
+
+revoke all on function public.is_conversation_participant(uuid, uuid) from public, anon;
+grant execute on function public.is_conversation_participant(uuid, uuid) to authenticated;
 
 drop policy if exists "Conversation participants and admins can view conversations" on public.conversations;
 create policy "Conversation participants and admins can view conversations"
