@@ -787,11 +787,11 @@ begin
             v.location_label,
             greatest(-89.9, least(89.9,
               round((v.latitude / 0.015)::numeric, 0)::double precision * 0.015
-              + (((hashtext(v.id::text) %% 7) - 3)::double precision * 0.001)
+              + (((hashtext(v.id::text) % 7) - 3)::double precision * 0.001)
             )) as approx_latitude,
             greatest(-179.9, least(179.9,
               round((v.longitude / 0.015)::numeric, 0)::double precision * 0.015
-              + ((((hashtext(v.id::text || ':lng')) %% 7) - 3)::double precision * 0.001)
+              + ((((hashtext(v.id::text || ':lng')) % 7) - 3)::double precision * 0.001)
             )) as approx_longitude,
             (
               6371.0 * 2.0 * asin(

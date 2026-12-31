@@ -583,11 +583,11 @@ begin
             wp.location_label,
             greatest(-89.9, least(89.9,
               round((wp.latitude / 0.015)::numeric, 0)::double precision * 0.015
-              + (((hashtext(wp.id::text) %% 7) - 3)::double precision * 0.001)
+              + (((hashtext(wp.id::text) % 7) - 3)::double precision * 0.001)
             )) as approx_latitude,
             greatest(-179.9, least(179.9,
               round((wp.longitude / 0.015)::numeric, 0)::double precision * 0.015
-              + ((((hashtext(wp.id::text || ':lng')) %% 7) - 3)::double precision * 0.001)
+              + ((((hashtext(wp.id::text || ':lng')) % 7) - 3)::double precision * 0.001)
             )) as approx_longitude,
             (
               6371.0 * 2.0 * asin(

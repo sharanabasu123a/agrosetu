@@ -237,7 +237,7 @@ begin
             and (
               filter_village is null
               or filter_village = ''
-              or lower(coalesce(p.village, '')) like ('%' || lower(trim(filter_village)) || '%')
+              or lower(coalesce(p.village, '')) like ('%%' || lower(trim(filter_village)) || '%%')
             )
         )
         select
@@ -366,11 +366,11 @@ begin
             p.role_verified,
             greatest(-89.9, least(89.9,
               round((p.latitude / 0.015)::numeric, 0)::double precision * 0.015
-              + (((hashtext(p.id::text) %% 7) - 3)::double precision * 0.001)
+              + (((hashtext(p.id::text) % 7) - 3)::double precision * 0.001)
             )) as approx_latitude,
             greatest(-179.9, least(179.9,
               round((p.longitude / 0.015)::numeric, 0)::double precision * 0.015
-              + ((((hashtext(p.id::text || ':lng')) %% 7) - 3)::double precision * 0.001)
+              + ((((hashtext(p.id::text || ':lng')) % 7) - 3)::double precision * 0.001)
             )) as approx_longitude,
             (
               6371.0 * 2.0 * asin(
