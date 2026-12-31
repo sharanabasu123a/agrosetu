@@ -203,6 +203,160 @@ export function extractNonSecretErrorCode(err: unknown): string {
   return "ERR_OP";
 }
 
+export type RpcDenialCategory =
+  | "none"
+  | "permission_denied"
+  | "function_resolution_error"
+  | "authentication_error"
+  | "unexpected_error";
+
+export interface RpcDenialClassification {
+  category: RpcDenialCategory;
+  code: string;
+  message: string;
+}
+
+const FUNCTION_RESOLUTION_CODES = new Set([
+  "PGRST202",
+  "PGRST203",
+  "PGRST204",
+  "42883",
+]);
+
+const AUTHENTICATION_ERROR_CODES = new Set([
+  "PGRST301",
+  "PGRST302",
+  "PGRST303",
+]);
+
+const FUNCTION_RESOLUTION_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /could not find the function/i,
+  /in the schema cache/i,
+  /function .* does not exist/i,
+  /could not choose the best candidate function/i,
+];
+
+const AUTHENTICATION_MESSAGE_PATTERNS: readonly RegExp[] = [
+  /authentication required/i,
+  /not authenticated/i,
+  /invalid api key/i,
+  /\bjwt\b/i,
+  /invalid token/i,
+  /token is expired/i,
+];
+
+export function classifyRpcDenialError(err: unknown): RpcDenialClassification {
+  if (!err || typeof err !== "object") {
+    return {
+      category: "none",
+      code: "NONE",
+      message: err ? String(err) : "No error returned",
+    };
+  }
+
+  const record = err as {
+    code?: unknown;
+    status?: unknown;
+    statusCode?: unknown;
+    message?: unknown;
+    details?: unknown;
+    hint?: unknown;
+  };
+
+  const code = typeof record.code === "string" ? record.code.trim() : "";
+  const status =
+    typeof record.status === "number"
+      ? record.status
+      : typeof record.statusCode === "number"
+      ? record.statusCode
+      : undefined;
+  const message = typeof record.message === "string" ? record.message.trim() : "";
+  const details = typeof record.details === "string" ? record.details.trim() : "";
+  const hint = typeof record.hint === "string" ? record.hint.trim() : "";
+  const combinedMessage = [message, details, hint].filter(Boolean).join(" | ");
+
+  // Reject missing-function / schema-cache / ambiguous overload resolution first
+  if (
+    FUNCTION_RESOLUTION_CODES.has(code) ||
+    FUNCTION_RESOLUTION_MESSAGE_PATTERNS.some((pattern) =>
+      pattern.test(combinedMessage)
+    )
+  ) {
+    return {
+      category: "function_resolution_error",
+      code: code || extractNonSecretErrorCode(err),
+      message: combinedMessage || "Function could not be resolved in schema cache",
+    };
+  }
+
+  // Distinguish authentication / JWT failures and internal body auth checks
+  if (
+    AUTHENTICATION_ERROR_CODES.has(code) ||
+    (status === 401 && code !== "42501") ||
+    AUTHENTICATION_MESSAGE_PATTERNS.some((pattern) =>
+      pattern.test(combinedMessage)
+    )
+  ) {
+    return {
+      category: "authentication_error",
+      code: code || (status ? `HTTP_${status}` : "AUTH_ERR"),
+      message: combinedMessage || "Authentication error",
+    };
+  }
+
+  // Require PostgreSQL 42501 ACL permission denied (and reject body-level checks if non-empty message lacks permission denied)
+  if (
+    code === "42501" &&
+    (combinedMessage === "" || /permission denied/i.test(combinedMessage))
+  ) {
+    return {
+      category: "permission_denied",
+      code: "42501",
+      message: combinedMessage || "permission denied",
+    };
+  }
+
+  return {
+    category: "unexpected_error",
+    code: code || extractNonSecretErrorCode(err),
+    message: combinedMessage || "Unexpected RPC failure",
+  };
+}
+
+export function assertAnonRpcPermissionDenied(
+  groupName: string,
+  fnName: string,
+  err: unknown
+): RpcDenialClassification {
+  const classified = classifyRpcDenialError(err);
+
+  if (classified.category === "permission_denied") {
+    return classified;
+  }
+
+  if (classified.category === "none") {
+    throw new Error(
+      `Anon PostgREST RPC ${groupName}.${fnName} unexpectedly succeeded without error; expected PostgreSQL 42501 permission denied.`
+    );
+  }
+
+  if (classified.category === "function_resolution_error") {
+    throw new Error(
+      `Anon PostgREST RPC ${groupName}.${fnName} failed with function-resolution error (${classified.code}: ${classified.message}); schema-cache/missing-function errors must not count as permission denial.`
+    );
+  }
+
+  if (classified.category === "authentication_error") {
+    throw new Error(
+      `Anon PostgREST RPC ${groupName}.${fnName} failed with authentication error (${classified.code}: ${classified.message}) instead of PostgreSQL 42501 permission denied.`
+    );
+  }
+
+  throw new Error(
+    `Anon PostgREST RPC ${groupName}.${fnName} failed with unexpected error (${classified.code}: ${classified.message}) instead of PostgreSQL 42501 permission denied.`
+  );
+}
+
 export function isTransientNetworkFailure(err: unknown): boolean {
   if (!err || typeof err !== "object") return false;
   const record = err as {

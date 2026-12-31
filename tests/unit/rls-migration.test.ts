@@ -363,19 +363,24 @@ describe("PostgreSQL RLS & migration security invariants", () => {
     expect(sqlRegressionTest).toContain("Service-role non-evidence note update preserved trigger integrity");
   });
 
-  it("enforces complete 58-function ACL matrix, 16/16 admin RPC tests, and grouped anon PostgREST denials", () => {
-
-    const all58Functions = [
-      // Class A (10)
+  it("enforces complete 58/58 SQL ACL matrix, 54/54 PostgREST RPC matrix, 4/4 trigger tests, and 16/16 admin RPC tests", () => {
+    const triggerOnlyFunctions = [
       "handle_new_user",
       "sync_user_contact_from_auth",
       "protect_chat_report_evidence",
       "prevent_admin_audit_mutation",
+    ] as const;
+
+    const internalHelperFunctions = [
       "emit_booking_notification",
       "emit_chat_notification",
       "emit_vehicle_booking_notification",
       "emit_admin_user_notification",
       "append_admin_audit_log",
+    ] as const;
+
+    const callableAppAndAdminFunctions = [
+      // Membership helper (1 - internal / closed oracle)
       "is_conversation_participant",
       // Class B (32)
       "apply_for_work_post",
@@ -427,25 +432,68 @@ describe("PostgreSQL RLS & migration security invariants", () => {
       "admin_list_fraud_alerts",
       "admin_review_fraud_alert",
       "admin_list_audit_logs",
+    ] as const;
+
+    const all54PostgrestRpcFunctions = [
+      ...internalHelperFunctions,
+      ...callableAppAndAdminFunctions,
+    ];
+    const all58SecurityDefinerFunctions = [
+      ...triggerOnlyFunctions,
+      ...all54PostgrestRpcFunctions,
     ];
 
-    expect(all58Functions).toHaveLength(58);
+    expect(triggerOnlyFunctions).toHaveLength(4);
+    expect(all54PostgrestRpcFunctions).toHaveLength(54);
+    expect(all58SecurityDefinerFunctions).toHaveLength(58);
+    expect(new Set(all58SecurityDefinerFunctions).size).toBe(58);
 
-    // Every one of 58 functions is covered in SQL ACL matrix, SQL anon execution test, and PostgREST staging anon groups
-    for (const fn of all58Functions) {
+    // 1. SQL ACL matrix covers all 58/58 SECURITY DEFINER functions (including the 4 triggers)
+    for (const fn of all58SecurityDefinerFunctions) {
       expect(sqlRegressionTest).toContain(`public.${fn}(`);
-      expect(stagingSrc).toContain(`fn: "${fn}"`);
     }
 
-    // Active-admin 16/16 functional assertions present in Section 11c of SQL regression suite
+    // 2. Trigger functions (4/4) are covered by SQL ACL, INSERT/UPDATE trigger tests, and mutation-protection tests
+    for (const triggerFn of triggerOnlyFunctions) {
+      expect(stagingSrc).toContain(`"${triggerFn}"`);
+    }
+    expect(sqlRegressionTest).toContain("handle_new_user() trigger did not populate labour profile");
+    expect(sqlRegressionTest).toContain("sync_user_contact_from_auth() trigger did not sync updated phone");
+    expect(sqlRegressionTest).toContain("service_role mutated chat_reports.evidence_snapshot");
+    expect(sqlRegressionTest).toContain("service_role mutated admin_audit_logs");
+    expect(stagingSrc).toContain("serviceEvidenceTamper");
+    expect(stagingSrc).toContain("serviceAuditTamper");
+
+    // 3. Active-admin 16/16 functional assertions present in Section 11c of SQL regression suite
     const activeAdminSection = sqlRegressionTest.slice(
       sqlRegressionTest.indexOf("-- 11c. Restored active admin succeeds")
     );
-    for (const adminFn of all58Functions.slice(42)) {
+    for (const adminFn of callableAppAndAdminFunctions.slice(-16)) {
       expect(activeAdminSection).toContain(`public.${adminFn}(`);
     }
 
+    // 4. PostgREST RPC matrix covers 54/54 non-trigger functions uniquely and excludes all 4 trigger functions
     expect(stagingSrc).toContain("anonDeniedRpcGroups");
+    expect(stagingSrc).toContain("assertAnonRpcPermissionDenied(groupName, spec.fn, rpcRes.error)");
+    expect(stagingSrc).not.toContain("expect(extractNonSecretErrorCode(rpcRes.error)).not.toBe(\"\")");
+
+    const anonBlockStart = stagingSrc.indexOf("const anonDeniedRpcGroups");
+    const anonBlockEnd = stagingSrc.indexOf("const allAnonEntries");
+    expect(anonBlockStart).toBeGreaterThan(-1);
+    expect(anonBlockEnd).toBeGreaterThan(anonBlockStart);
+    const anonBlock = stagingSrc.slice(anonBlockStart, anonBlockEnd);
+    const declaredFns = [...anonBlock.matchAll(/fn:\s*"([a-z0-9_]+)"/g)].map(
+      (match) => match[1]
+    );
+    expect(declaredFns).toHaveLength(54);
+    expect(new Set(declaredFns).size).toBe(54);
+    for (const fn of all54PostgrestRpcFunctions) {
+      expect(declaredFns).toContain(fn);
+    }
+    for (const triggerFn of triggerOnlyFunctions) {
+      expect(declaredFns).not.toContain(triggerFn);
+    }
+
     for (const group of [
       "authAndProfiles",
       "discoveryAndWork",
@@ -453,9 +501,9 @@ describe("PostgreSQL RLS & migration security invariants", () => {
       "chatAndMessaging",
       "vehiclesAndRentals",
       "verificationAndAdminModeration",
-      "triggerAndInternalHelpers",
+      "internalHelpers",
     ]) {
-      expect(stagingSrc).toContain(group);
+      expect(anonBlock).toContain(`${group}:`);
     }
   });
 });

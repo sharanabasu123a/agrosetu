@@ -1,6 +1,8 @@
 // @vitest-environment node
 import { describe, expect, it, vi } from "vitest";
 import {
+  assertAnonRpcPermissionDenied,
+  classifyRpcDenialError,
   extractNonSecretErrorCode,
   isTransientNetworkFailure,
   runWithSingleTransientRetry,
@@ -162,5 +164,80 @@ describe("Phase 10 Staging Target Protection & Cleanup Retry Logic", () => {
     expect(rlsOp).toHaveBeenCalledTimes(1);
     expect(rlsNoRetry.errorCode).toBe("42501");
     expect(extractNonSecretErrorCode({ code: "23503" })).toBe("23503");
+  });
+
+  it("strictly requires 42501 permission denied and rejects PGRST202/PGRST203, auth errors, or unexpected responses", () => {
+    expect(
+      classifyRpcDenialError({
+        code: "42501",
+        message: "permission denied for function get_admin_dashboard_summary",
+      })
+    ).toMatchObject({ category: "permission_denied", code: "42501" });
+
+    expect(() =>
+      assertAnonRpcPermissionDenied(
+        "verificationAndAdminModeration",
+        "get_admin_dashboard_summary",
+        {
+          code: "42501",
+          message: "permission denied for function get_admin_dashboard_summary",
+        }
+      )
+    ).not.toThrow();
+
+    // Missing function / schema-cache resolution errors must NEVER count as permission denial
+    expect(
+      classifyRpcDenialError({
+        code: "PGRST202",
+        message:
+          "Could not find the function public.send_chat_message(target_conversation_id) in the schema cache",
+      })
+    ).toMatchObject({ category: "function_resolution_error", code: "PGRST202" });
+
+    expect(() =>
+      assertAnonRpcPermissionDenied("chatAndMessaging", "send_chat_message", {
+        code: "PGRST202",
+        message: "Could not find the function public.send_chat_message in the schema cache",
+      })
+    ).toThrow(/send_chat_message.*function-resolution error/i);
+
+    expect(() =>
+      assertAnonRpcPermissionDenied("discoveryAndWork", "search_nearby_labour", {
+        code: "PGRST203",
+        message: "Could not choose the best candidate function between candidates",
+      })
+    ).toThrow(/search_nearby_labour.*PGRST203/i);
+
+    // Authentication / JWT or function-body auth errors must fail distinctly from ACL 42501
+    expect(() =>
+      assertAnonRpcPermissionDenied("authAndProfiles", "get_safe_profile_location", {
+        code: "42501",
+        message: "Authentication required",
+      })
+    ).toThrow(/get_safe_profile_location.*authentication error/i);
+
+    expect(() =>
+      assertAnonRpcPermissionDenied("authAndProfiles", "get_safe_profile_location", {
+        code: "PGRST301",
+        message: "JWT expired",
+      })
+    ).toThrow(/get_safe_profile_location.*authentication error/i);
+
+    // Body-level admin check rather than PostgreSQL ACL 42501 must fail
+    expect(() =>
+      assertAnonRpcPermissionDenied(
+        "verificationAndAdminModeration",
+        "get_admin_dashboard_summary",
+        {
+          code: "42501",
+          message: "Forbidden: admin access required",
+        }
+      )
+    ).toThrow(/get_admin_dashboard_summary.*unexpected error/i);
+
+    // Null / no error must fail with function name
+    expect(() =>
+      assertAnonRpcPermissionDenied("authAndProfiles", "current_user_is_admin", null)
+    ).toThrow(/current_user_is_admin.*unexpectedly succeeded/i);
   });
 });

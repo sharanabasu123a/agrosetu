@@ -19,6 +19,7 @@ import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Database, DatabaseUserRole } from "@/types";
 import {
+  assertAnonRpcPermissionDenied,
   extractNonSecretErrorCode,
   runWithSingleTransientRetry,
   validateStagingTargetEnv,
@@ -380,14 +381,24 @@ describe.skipIf(!HAS_STAGING_ENV)(
           .list(owner.id);
         expect(storageRes.data ?? []).toHaveLength(0);
 
-        // Anonymous RPC privilege denials across all externally callable PostgREST RPCs & internal Class A functions
+        // PostgREST RPC anonymous denial coverage for all 54 non-trigger SECURITY DEFINER functions
+        // (48 app/admin RPCs + 5 internal helpers + is_conversation_participant; strict 42501 check).
+        // The 4 RETURNS trigger functions are intentionally excluded by PostgREST schema cache
+        // (t.oid <> 'trigger'::regtype) and are verified separately via SQL ACL & trigger tests.
+        const EXCLUDED_POSTGREST_TRIGGER_FUNCTIONS = [
+          "handle_new_user",
+          "sync_user_contact_from_auth",
+          "protect_chat_report_evidence",
+          "prevent_admin_audit_mutation",
+        ] as const;
+
         const ZERO_UUID = "00000000-0000-4000-8000-000000000001";
         const anonDeniedRpcGroups: Record<
           string,
-          Array<{ fn: string; args?: Record<string, unknown> }>
+          Array<{ fn: string; args: Record<string, unknown> }>
         > = {
           authAndProfiles: [
-            { fn: "current_user_is_admin" },
+            { fn: "current_user_is_admin", args: {} },
             {
               fn: "get_safe_profile_location",
               args: { target_user_id: farmer.id },
@@ -410,13 +421,16 @@ describe.skipIf(!HAS_STAGING_ENV)(
             },
             {
               fn: "decide_work_application",
-              args: { target_application_id: ZERO_UUID, next_status: "rejected" },
+              args: {
+                target_application_id: ZERO_UUID,
+                next_status: "rejected",
+              },
             },
             {
               fn: "get_applications_for_work_post",
               args: { target_post_id: ZERO_UUID },
             },
-            { fn: "get_my_labour_applications" },
+            { fn: "get_my_labour_applications", args: {} },
           ],
           workBookingsAndNotifications: [
             {
@@ -430,9 +444,9 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 booking_action: "confirm",
               },
             },
-            { fn: "get_my_bookings" },
+            { fn: "get_my_bookings", args: {} },
             { fn: "get_booking_detail", args: { target_booking_id: ZERO_UUID } },
-            { fn: "mark_notification_read" },
+            { fn: "mark_notification_read", args: {} },
           ],
           chatAndMessaging: [
             {
@@ -446,7 +460,7 @@ describe.skipIf(!HAS_STAGING_ENV)(
               fn: "get_or_create_booking_conversation",
               args: { target_booking_id: ZERO_UUID },
             },
-            { fn: "get_my_conversations" },
+            { fn: "get_my_conversations", args: {} },
             {
               fn: "get_conversation_detail",
               args: { target_conversation_id: ZERO_UUID },
@@ -457,7 +471,10 @@ describe.skipIf(!HAS_STAGING_ENV)(
             },
             {
               fn: "send_chat_message",
-              args: { target_conversation_id: ZERO_UUID },
+              args: {
+                target_conversation_id: ZERO_UUID,
+                message_body: "Anon PostgREST probe message",
+              },
             },
             {
               fn: "mark_conversation_read",
@@ -504,7 +521,7 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 booking_action: "accept",
               },
             },
-            { fn: "get_my_vehicle_bookings" },
+            { fn: "get_my_vehicle_bookings", args: {} },
             {
               fn: "get_vehicle_booking_detail",
               args: { target_booking_id: ZERO_UUID },
@@ -515,9 +532,9 @@ describe.skipIf(!HAS_STAGING_ENV)(
             },
           ],
           verificationAndAdminModeration: [
-            { fn: "submit_user_verification_request" },
-            { fn: "get_admin_dashboard_summary" },
-            { fn: "admin_list_users" },
+            { fn: "submit_user_verification_request", args: {} },
+            { fn: "get_admin_dashboard_summary", args: {} },
+            { fn: "admin_list_users", args: {} },
             {
               fn: "admin_set_user_suspension",
               args: {
@@ -526,12 +543,12 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 reason_text: "Anon tamper attempt",
               },
             },
-            { fn: "admin_list_verification_requests" },
+            { fn: "admin_list_verification_requests", args: {} },
             {
               fn: "admin_review_verification",
               args: { target_request_id: ZERO_UUID, next_status: "approved" },
             },
-            { fn: "admin_list_vehicle_documents" },
+            { fn: "admin_list_vehicle_documents", args: {} },
             {
               fn: "admin_log_vehicle_document_access",
               args: { target_doc_id: ZERO_UUID },
@@ -540,12 +557,12 @@ describe.skipIf(!HAS_STAGING_ENV)(
               fn: "admin_review_vehicle_document",
               args: { target_doc_id: ZERO_UUID, next_status: "rejected" },
             },
-            { fn: "admin_list_chat_reports" },
+            { fn: "admin_list_chat_reports", args: {} },
             {
               fn: "admin_moderate_chat_report",
               args: { target_report_id: ZERO_UUID, next_status: "resolved" },
             },
-            { fn: "admin_list_booking_disputes" },
+            { fn: "admin_list_booking_disputes", args: {} },
             {
               fn: "admin_resolve_booking_dispute",
               args: {
@@ -555,8 +572,8 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 reason_text: "Anon tamper attempt",
               },
             },
-            { fn: "admin_scan_fraud_alerts" },
-            { fn: "admin_list_fraud_alerts" },
+            { fn: "admin_scan_fraud_alerts", args: {} },
+            { fn: "admin_list_fraud_alerts", args: {} },
             {
               fn: "admin_review_fraud_alert",
               args: {
@@ -564,13 +581,9 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 next_status: "dismissed_false_positive",
               },
             },
-            { fn: "admin_list_audit_logs" },
+            { fn: "admin_list_audit_logs", args: {} },
           ],
-          triggerAndInternalHelpers: [
-            { fn: "handle_new_user" },
-            { fn: "sync_user_contact_from_auth" },
-            { fn: "protect_chat_report_evidence" },
-            { fn: "prevent_admin_audit_mutation" },
+          internalHelpers: [
             {
               fn: "emit_booking_notification",
               args: {
@@ -578,10 +591,10 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 target_actor_id: owner.id,
                 target_booking_id: ZERO_UUID,
                 target_post_id: ZERO_UUID,
-                target_event_type: "t",
-                target_title: "t",
-                target_body: "t",
-                target_dedupe_key: "k",
+                target_event_type: "booking_probe",
+                target_title: "Probe title",
+                target_body: "Probe body",
+                target_dedupe_key: "probe-booking-key",
               },
             },
             {
@@ -592,9 +605,9 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 target_conversation_id: ZERO_UUID,
                 target_booking_id: ZERO_UUID,
                 target_post_id: ZERO_UUID,
-                target_title: "t",
-                target_body: "t",
-                target_dedupe_key: "k",
+                target_title: "Probe title",
+                target_body: "Probe body",
+                target_dedupe_key: "probe-chat-key",
               },
             },
             {
@@ -604,27 +617,27 @@ describe.skipIf(!HAS_STAGING_ENV)(
                 target_actor_id: owner.id,
                 target_vehicle_booking_id: ZERO_UUID,
                 target_vehicle_id: ZERO_UUID,
-                target_event_type: "t",
-                target_title: "t",
-                target_body: "t",
-                target_dedupe_key: "k",
+                target_event_type: "vehicle_probe",
+                target_title: "Probe title",
+                target_body: "Probe body",
+                target_dedupe_key: "probe-vehicle-key",
               },
             },
             {
               fn: "emit_admin_user_notification",
               args: {
                 target_recipient_id: farmer.id,
-                target_actor_id: owner.id,
-                notif_event_type: "t",
-                notif_title: "t",
-                notif_body: "t",
-                dedupe_identifier: "k",
+                target_actor_id: admin.id,
+                notif_event_type: "account_moderation",
+                notif_title: "Probe title",
+                notif_body: "Probe body",
+                dedupe_identifier: "probe-admin-key",
               },
             },
             {
               fn: "append_admin_audit_log",
               args: {
-                actor_admin_id: owner.id,
+                actor_admin_id: admin.id,
                 act_type: "fraud_scan_run",
                 ent_type: "system",
               },
@@ -632,19 +645,23 @@ describe.skipIf(!HAS_STAGING_ENV)(
           ],
         };
 
+        const allAnonEntries = Object.values(anonDeniedRpcGroups).flat();
+        const uniqueAnonFns = new Set(allAnonEntries.map((entry) => entry.fn));
+        expect(allAnonEntries).toHaveLength(54);
+        expect(uniqueAnonFns.size).toBe(54);
+        for (const triggerFn of EXCLUDED_POSTGREST_TRIGGER_FUNCTIONS) {
+          expect(uniqueAnonFns.has(triggerFn)).toBe(false);
+        }
+
         const rawAnonRpc = anonClient.rpc.bind(anonClient) as unknown as (
           fn: string,
           args?: Record<string, unknown>
-        ) => Promise<{ error: { code?: string; message?: string } | null }>;
+        ) => Promise<{ error: unknown }>;
 
         for (const [groupName, specs] of Object.entries(anonDeniedRpcGroups)) {
           for (const spec of specs) {
-            const rpcRes = await rawAnonRpc(spec.fn, spec.args ?? {});
-            expect(
-              rpcRes.error,
-              `Anon PostgREST RPC ${groupName}.${spec.fn} unexpectedly succeeded`
-            ).not.toBeNull();
-            expect(extractNonSecretErrorCode(rpcRes.error)).not.toBe("");
+            const rpcRes = await rawAnonRpc(spec.fn, spec.args);
+            assertAnonRpcPermissionDenied(groupName, spec.fn, rpcRes.error);
           }
         }
 
@@ -672,7 +689,11 @@ describe.skipIf(!HAS_STAGING_ENV)(
             target_user_id: owner.id,
           }
         );
-        expect(authOracleRes.error).not.toBeNull();
+        assertAnonRpcPermissionDenied(
+          "authenticatedOracle",
+          "is_conversation_participant",
+          authOracleRes.error
+        );
 
         const farmerAdminCheck = await farmer.client.rpc("current_user_is_admin");
         expect(farmerAdminCheck.error).toBeNull();
@@ -1217,6 +1238,19 @@ describe.skipIf(!HAS_STAGING_ENV)(
         expect(deleteAudit.error).not.toBeNull();
 
         expect(extractNonSecretErrorCode(deleteAudit.error)).not.toBe("");
+
+        // Service-role trigger mutation-protection checks (protect_chat_report_evidence + prevent_admin_audit_mutation)
+        const serviceEvidenceTamper = await serviceClient
+          .from("chat_reports")
+          .update({ evidence_snapshot: { tampered: true } } as never)
+          .eq("id", reportId!);
+        expect(serviceEvidenceTamper.error).not.toBeNull();
+
+        const serviceAuditTamper = await serviceClient
+          .from("admin_audit_logs")
+          .update({ reason: "Service-role tamper" } as never)
+          .eq("id", firstLogId);
+        expect(serviceAuditTamper.error).not.toBeNull();
       },
       45_000
     );
