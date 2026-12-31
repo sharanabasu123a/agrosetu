@@ -716,6 +716,13 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
       "has_function_privilege('service_role', 'private.is_accepted_work_applicant(uuid)', 'execute')"
     );
     expect(sqlRegressionTest).toContain("v_owner_bypass");
+    expect(sqlRegressionTest).toContain("v_unpriv_role_bypass");
+    expect(sqlRegressionTest).toMatch(
+      /from pg_roles r\s+where r\.rolname = 'authenticated'/i
+    );
+    expect(sqlRegressionTest).not.toMatch(
+      /join pg_roles r on r\.rolname = 'authenticated'/i
+    );
     expect(sqlRegressionTest).toContain("v_rec_other_post_id");
     expect(sqlRegressionTest).toContain("null::uuid");
     expect(sqlRegressionTest).toContain("Recursion Regression Post Updated");

@@ -1186,6 +1186,7 @@ declare
   v_ns_owner oid;
   v_wa_owner oid;
   v_owner_bypass boolean;
+  v_unpriv_role_bypass boolean;
   v_preflight_count integer;
   v_rls_wp boolean;
   v_force_wp boolean;
@@ -1215,7 +1216,7 @@ begin
     and p.pronargs = 1
     and p.proargtypes[0] = 'uuid'::regtype;
 
-  -- Verify exact Migration 0011 preflight lookup matches the helper once and checks owner privilege
+  -- Positive preflight check: actual helper owner matched via r.oid = p.proowner must have SUPERUSER or BYPASSRLS
   select count(*), coalesce(bool_and(r.rolsuper or r.rolbypassrls), false)
   into v_preflight_count, v_owner_bypass
   from pg_proc p
@@ -1227,22 +1228,17 @@ begin
     and p.proargtypes[0] = 'uuid'::regtype;
 
   if v_preflight_count <> 1 or v_owner_bypass is distinct from true then
-    raise exception 'FAIL: migration 0011 preflight expected 1 privileged match, got count=% bypass=%', v_preflight_count, v_owner_bypass;
+    raise exception 'FAIL: migration 0011 preflight expected 1 privileged owner match (r.oid = p.proowner), got count=% bypass=%', v_preflight_count, v_owner_bypass;
   end if;
 
-  -- Negative preflight check: non-superuser/non-bypassrls role must fail preflight check
+  -- Separate unprivileged-role negative check: verify 'authenticated' in pg_roles lacks SUPERUSER/BYPASSRLS
   select (r.rolsuper or r.rolbypassrls)
-  into v_owner_bypass
-  from pg_proc p
-  join pg_namespace n on n.oid = p.pronamespace
-  join pg_roles r on r.rolname = 'authenticated'
-  where n.nspname = 'private'
-    and p.proname = 'is_accepted_work_applicant'
-    and p.pronargs = 1
-    and p.proargtypes[0] = 'uuid'::regtype;
+  into v_unpriv_role_bypass
+  from pg_roles r
+  where r.rolname = 'authenticated';
 
-  if v_owner_bypass is distinct from false then
-    raise exception 'FAIL: expected false (not %) for unprivileged role in preflight check', v_owner_bypass;
+  if v_unpriv_role_bypass is distinct from false then
+    raise exception 'FAIL: expected false (not %) for authenticated role (rolsuper or rolbypassrls) in pg_roles', v_unpriv_role_bypass;
   end if;
 
   select relowner, relrowsecurity, relforcerowsecurity
