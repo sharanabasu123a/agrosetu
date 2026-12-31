@@ -1254,5 +1254,101 @@ describe.skipIf(!HAS_STAGING_ENV)(
       },
       45_000
     );
+
+    it(
+      "prevents work_posts/work_applications RLS recursion (42P17) while enforcing owner, accepted-worker, and unauthorized access rules",
+      async () => {
+        const workPostId = await createIsolatedWorkPost("RLS Non-Recursion");
+
+        const accApp = await labour.client.rpc("apply_for_work_post", {
+          target_post_id: workPostId,
+          applicant_note: "Accepted staging check",
+        });
+        const pendApp = await secondLabour.client.rpc("apply_for_work_post", {
+          target_post_id: workPostId,
+          applicant_note: "Pending staging check",
+        });
+        expect(accApp.error).toBeNull();
+        expect(pendApp.error).toBeNull();
+
+        const decision = await farmer.client.rpc("decide_work_application", {
+          target_application_id: accApp.data!.id,
+          next_status: "accepted",
+        });
+        expect(decision.error).toBeNull();
+
+        // Owner farmer can SELECT & UPDATE work_posts and SELECT work_applications without 42P17
+        const ownerPostUpdate = await farmer.client
+          .from("work_posts")
+          .update({ title: `${runTag} RLS Non-Recursion Updated` })
+          .eq("id", workPostId)
+          .select("id, title")
+          .single();
+        expect(ownerPostUpdate.error).toBeNull();
+        expect(ownerPostUpdate.data?.title).toBe(
+          `${runTag} RLS Non-Recursion Updated`
+        );
+
+        const ownerApps = await farmer.client
+          .from("work_applications")
+          .select("id, status")
+          .eq("work_post_id", workPostId);
+        expect(ownerApps.error).toBeNull();
+        expect(ownerApps.data ?? []).toHaveLength(2);
+
+        // Accepted labour does not see direct work_posts row until share_exact_location = true
+        const accBeforeShare = await labour.client
+          .from("work_posts")
+          .select("id")
+          .eq("id", workPostId);
+        expect(accBeforeShare.error).toBeNull();
+        expect(accBeforeShare.data ?? []).toHaveLength(0);
+
+        const shareToggle = await farmer.client
+          .from("work_posts")
+          .update({ share_exact_location: true })
+          .eq("id", workPostId);
+        expect(shareToggle.error).toBeNull();
+
+        const accAfterShare = await labour.client
+          .from("work_posts")
+          .select("id")
+          .eq("id", workPostId);
+        expect(accAfterShare.error).toBeNull();
+        expect(accAfterShare.data ?? []).toHaveLength(1);
+
+        // Accepted labour cannot update farmer's work_post
+        const accUpdateAttempt = await labour.client
+          .from("work_posts")
+          .update({ title: "Unauthorized Worker Update" })
+          .eq("id", workPostId)
+          .select("id");
+        expect(accUpdateAttempt.data ?? []).toHaveLength(0);
+
+        // Pending labour remains blocked from work_posts even when share_exact_location = true
+        const pendPostSelect = await secondLabour.client
+          .from("work_posts")
+          .select("id")
+          .eq("id", workPostId);
+        expect(pendPostSelect.error).toBeNull();
+        expect(pendPostSelect.data ?? []).toHaveLength(0);
+
+        // Unrelated vehicle owner cannot select work_posts or read applications
+        const unrelatedPostSel = await owner.client
+          .from("work_posts")
+          .select("id")
+          .eq("id", workPostId);
+        expect(unrelatedPostSel.error).toBeNull();
+        expect(unrelatedPostSel.data ?? []).toHaveLength(0);
+
+        const unrelatedAppsSel = await owner.client
+          .from("work_applications")
+          .select("id")
+          .eq("work_post_id", workPostId);
+        expect(unrelatedAppsSel.error).toBeNull();
+        expect(unrelatedAppsSel.data ?? []).toHaveLength(0);
+      },
+      30_000
+    );
   }
 );

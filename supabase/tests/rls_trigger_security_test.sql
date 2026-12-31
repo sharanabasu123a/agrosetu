@@ -1164,4 +1164,293 @@ begin
   end;
 end $$;
 
+-- ===========================================================================
+-- 13. Migration 0011: work_posts <-> work_applications RLS non-recursion & auth
+-- ===========================================================================
+do $$
+declare
+  v_rec_farmer_id uuid := '31111111-1111-4111-8111-111111111101';
+  v_rec_acc_labour_id uuid := '31111111-1111-4111-8111-111111111102';
+  v_rec_pend_labour_id uuid := '31111111-1111-4111-8111-111111111103';
+  v_rec_unrelated_id uuid := '31111111-1111-4111-8111-111111111104';
+  v_rec_admin_id uuid := '31111111-1111-4111-8111-111111111105';
+  v_rec_post_id uuid := '41111111-1111-4111-8111-111111111101';
+  v_rec_acc_app_id uuid;
+  v_rec_pend_app_id uuid;
+  v_is_definer boolean;
+  v_has_public_exec boolean;
+  v_has_search_path boolean;
+  v_rls_wp boolean;
+  v_force_wp boolean;
+  v_rls_wa boolean;
+  v_force_wa boolean;
+  v_cnt bigint;
+  v_updated integer;
+  v_helper_res boolean;
+begin
+  -- Verify private.is_accepted_work_applicant(uuid) properties and locked ACLs
+  select p.prosecdef,
+         coalesce('search_path=' = any(p.proconfig), false),
+         exists (
+           select 1
+           from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+           where a.grantee = 0 and a.privilege_type = 'EXECUTE'
+         )
+  into v_is_definer, v_has_search_path, v_has_public_exec
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'private'
+    and p.proname = 'is_accepted_work_applicant'
+    and pg_get_function_identity_arguments(p.oid) = 'target_post_id uuid';
+
+  if v_is_definer is distinct from true then
+    raise exception 'FAIL: private.is_accepted_work_applicant(uuid) must be SECURITY DEFINER';
+  end if;
+  if v_has_search_path is distinct from true then
+    raise exception 'FAIL: private.is_accepted_work_applicant(uuid) must set search_path = ''''';
+  end if;
+  if v_has_public_exec then
+    raise exception 'FAIL: private.is_accepted_work_applicant(uuid) grants EXECUTE to PUBLIC';
+  end if;
+  if has_schema_privilege('anon', 'private', 'usage') then
+    raise exception 'FAIL: anon must NOT have USAGE on schema private';
+  end if;
+  if not has_schema_privilege('authenticated', 'private', 'usage') then
+    raise exception 'FAIL: authenticated must retain USAGE on schema private for work_posts RLS';
+  end if;
+  if has_function_privilege('anon', 'private.is_accepted_work_applicant(uuid)', 'execute') then
+    raise exception 'FAIL: anon must NOT execute private.is_accepted_work_applicant(uuid)';
+  end if;
+  if not has_function_privilege('authenticated', 'private.is_accepted_work_applicant(uuid)', 'execute') then
+    raise exception 'FAIL: authenticated must retain EXECUTE on private.is_accepted_work_applicant(uuid)';
+  end if;
+
+  -- Verify ENABLE + FORCE ROW LEVEL SECURITY remain active on both tables
+  select relrowsecurity, relforcerowsecurity into v_rls_wp, v_force_wp
+  from pg_class where oid = 'public.work_posts'::regclass;
+  select relrowsecurity, relforcerowsecurity into v_rls_wa, v_force_wa
+  from pg_class where oid = 'public.work_applications'::regclass;
+
+  if not (v_rls_wp and v_force_wp and v_rls_wa and v_force_wa) then
+    raise exception 'FAIL: FORCE ROW LEVEL SECURITY missing on work_posts or work_applications';
+  end if;
+
+  -- Seed isolated regression test fixtures inside transaction
+  insert into auth.users (id, email, raw_user_meta_data)
+  values
+    (v_rec_farmer_id, 'rec-farmer@staging.agrosetu.test', jsonb_build_object('role', 'farmer', 'full_name', 'Rec Farmer')),
+    (v_rec_acc_labour_id, 'rec-acc-labour@staging.agrosetu.test', jsonb_build_object('role', 'labour', 'full_name', 'Rec Accepted Labour')),
+    (v_rec_pend_labour_id, 'rec-pend-labour@staging.agrosetu.test', jsonb_build_object('role', 'labour', 'full_name', 'Rec Pending Labour')),
+    (v_rec_unrelated_id, 'rec-unrelated@staging.agrosetu.test', jsonb_build_object('role', 'farmer', 'full_name', 'Rec Unrelated User')),
+    (v_rec_admin_id, 'rec-admin@staging.agrosetu.test', jsonb_build_object('role', 'farmer', 'full_name', 'Rec Admin User'));
+
+  update public.profiles
+  set latitude = 12.52, longitude = 76.89, state = 'Karnataka', district = 'Mandya', taluk = 'Mandya'
+  where id in (v_rec_farmer_id, v_rec_acc_labour_id, v_rec_pend_labour_id, v_rec_unrelated_id);
+
+  update public.profiles
+  set role = 'admin', role_verified = true, is_active = true
+  where id = v_rec_admin_id;
+
+  insert into public.work_posts (
+    id, farmer_id, title, description, work_category, required_workers,
+    start_date, expected_duration_value, expected_duration_unit, wage_type, wage_amount,
+    latitude, longitude, share_exact_location, status
+  )
+  values (
+    v_rec_post_id, v_rec_farmer_id, 'Recursion Regression Post', 'Verifying non-recursive RLS between work_posts and work_applications',
+    'harvesting', 2, current_date + 3, 2, 'days', 'daily', 650, 12.52, 76.89, false, 'published'
+  );
+
+  -- Submit accepted and pending applications via real RPCs
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_acc_labour_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_acc_labour_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+  select (public.apply_for_work_post(v_rec_post_id, 'Accepted applicant fixture', null)).id into v_rec_acc_app_id;
+
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_pend_labour_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_pend_labour_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+  select (public.apply_for_work_post(v_rec_post_id, 'Pending applicant fixture', null)).id into v_rec_pend_app_id;
+
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_farmer_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_farmer_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+  perform public.decide_work_application(v_rec_acc_app_id, 'accepted', 'Accepted for regression check');
+
+  -- A. Farmer owner: direct SELECT & UPDATE on work_posts and SELECT on work_applications (no 42P17 recursion)
+  select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+  if v_cnt <> 1 then
+    raise exception 'FAIL: farmer could not select own work_post without recursion';
+  end if;
+
+  update public.work_posts
+  set title = 'Recursion Regression Post Updated'
+  where id = v_rec_post_id;
+  get diagnostics v_updated = row_count;
+  if v_updated <> 1 then
+    raise exception 'FAIL: farmer UPDATE on work_posts affected % rows, expected 1', v_updated;
+  end if;
+
+  select count(*) into v_cnt from public.work_applications where work_post_id = v_rec_post_id;
+  if v_cnt <> 2 then
+    raise exception 'FAIL: farmer expected 2 work_applications for own post, got %', v_cnt;
+  end if;
+
+  -- B. Accepted labourer: hidden when share_exact_location = false, visible when share_exact_location = true, cannot UPDATE
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_acc_labour_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_acc_labour_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+  if v_cnt <> 0 then
+    raise exception 'FAIL: accepted labourer saw exact work_post row while share_exact_location = false';
+  end if;
+
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_farmer_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_farmer_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+  update public.work_posts set share_exact_location = true where id = v_rec_post_id;
+
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_acc_labour_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_acc_labour_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  select private.is_accepted_work_applicant(v_rec_post_id) into v_helper_res;
+  if v_helper_res is distinct from true then
+    raise exception 'FAIL: private.is_accepted_work_applicant did not return true for accepted labourer';
+  end if;
+
+  select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+  if v_cnt <> 1 then
+    raise exception 'FAIL: accepted labourer could not view permitted work_post after share_exact_location = true';
+  end if;
+
+  update public.work_posts set title = 'Tamper By Accepted Worker' where id = v_rec_post_id;
+  get diagnostics v_updated = row_count;
+  if v_updated <> 0 then
+    raise exception 'FAIL: accepted labourer updated work_post row';
+  end if;
+
+  -- C. Pending labourer: blocked from work_posts even when share_exact_location = true, only sees own application
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_pend_labour_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_pend_labour_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  select private.is_accepted_work_applicant(v_rec_post_id) into v_helper_res;
+  if v_helper_res is distinct from false then
+    raise exception 'FAIL: private.is_accepted_work_applicant returned non-false for pending labourer';
+  end if;
+
+  select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+  if v_cnt <> 0 then
+    raise exception 'FAIL: pending labourer selected work_post row';
+  end if;
+
+  update public.work_posts set title = 'Tamper By Pending Worker' where id = v_rec_post_id;
+  get diagnostics v_updated = row_count;
+  if v_updated <> 0 then
+    raise exception 'FAIL: pending labourer updated work_post row';
+  end if;
+
+  select count(*) into v_cnt from public.work_applications where work_post_id = v_rec_post_id;
+  if v_cnt <> 1 then
+    raise exception 'FAIL: pending labourer expected only 1 own application, saw %', v_cnt;
+  end if;
+
+  -- D. Unrelated user: 0 work_posts rows, 0 work_applications rows, 0 updated
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_unrelated_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_unrelated_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  select private.is_accepted_work_applicant(v_rec_post_id) into v_helper_res;
+  if v_helper_res is distinct from false then
+    raise exception 'FAIL: private.is_accepted_work_applicant returned non-false for unrelated user';
+  end if;
+
+  select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+  if v_cnt <> 0 then
+    raise exception 'FAIL: unrelated user selected work_post row';
+  end if;
+
+  update public.work_posts set title = 'Tamper By Unrelated' where id = v_rec_post_id;
+  get diagnostics v_updated = row_count;
+  if v_updated <> 0 then
+    raise exception 'FAIL: unrelated user updated work_post row';
+  end if;
+
+  select count(*) into v_cnt from public.work_applications where work_post_id = v_rec_post_id;
+  if v_cnt <> 0 then
+    raise exception 'FAIL: unrelated user viewed work_applications rows';
+  end if;
+
+  -- E. Active admin: can inspect post and both applications without recursion
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_admin_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_admin_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+  if v_cnt <> 1 then
+    raise exception 'FAIL: active admin could not view work_post';
+  end if;
+
+  select count(*) into v_cnt from public.work_applications where work_post_id = v_rec_post_id;
+  if v_cnt <> 2 then
+    raise exception 'FAIL: active admin expected 2 work_applications, got %', v_cnt;
+  end if;
+
+  -- F. NULL auth.uid() & anon role denials
+  execute 'reset role';
+  perform set_config('request.jwt.claims', '{}', true);
+  perform set_config('request.jwt.claim.sub', '', true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  select private.is_accepted_work_applicant(v_rec_post_id) into v_helper_res;
+  if v_helper_res is distinct from false then
+    raise exception 'FAIL: private.is_accepted_work_applicant returned non-false when auth.uid() is null';
+  end if;
+
+  select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+  if v_cnt <> 0 then
+    raise exception 'FAIL: null auth.uid() selected work_post row';
+  end if;
+
+  execute 'reset role';
+  execute 'set local role anon';
+
+  begin
+    perform private.is_accepted_work_applicant(v_rec_post_id);
+    raise exception 'FAIL: anon executed private.is_accepted_work_applicant(uuid)';
+  exception when insufficient_privilege then null;
+  end;
+
+  begin
+    select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
+    if v_cnt <> 0 then
+      raise exception 'FAIL: anon read work_posts row';
+    end if;
+  exception when insufficient_privilege then null;
+  end;
+
+  execute 'reset role';
+end $$;
+
 rollback;
