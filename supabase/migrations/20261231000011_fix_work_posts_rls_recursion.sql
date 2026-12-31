@@ -17,7 +17,7 @@ begin;
 create schema if not exists private;
 
 revoke all on schema private from public, anon;
-grant usage on schema private to authenticated, service_role;
+grant usage on schema private to authenticated;
 
 create or replace function private.is_accepted_work_applicant(target_post_id uuid)
 returns boolean
@@ -38,8 +38,27 @@ as $$
     );
 $$;
 
-revoke all on function private.is_accepted_work_applicant(uuid) from public, anon;
-grant execute on function private.is_accepted_work_applicant(uuid) to authenticated, service_role;
+revoke all on function private.is_accepted_work_applicant(uuid) from public, anon, service_role;
+grant execute on function private.is_accepted_work_applicant(uuid) to authenticated;
+
+-- Verify the migration role owning this helper can bypass FORCE ROW LEVEL SECURITY on work_applications
+do $$
+declare
+  v_owner_bypass boolean;
+begin
+  select (r.rolsuper or r.rolbypassrls)
+  into v_owner_bypass
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+  join pg_roles r on r.oid = p.proowner
+  where n.nspname = 'private'
+    and p.proname = 'is_accepted_work_applicant'
+    and pg_get_function_identity_arguments(p.oid) = 'target_post_id uuid';
+
+  if v_owner_bypass is distinct from true then
+    raise exception 'Migration role owning private.is_accepted_work_applicant(uuid) must have SUPERUSER or BYPASSRLS under FORCE ROW LEVEL SECURITY';
+  end if;
+end $$;
 
 drop policy if exists "Farmers and accepted workers can select work posts" on public.work_posts;
 create policy "Farmers and accepted workers can select work posts"
@@ -55,9 +74,37 @@ create policy "Farmers and accepted workers can select work posts"
     )
   );
 
-alter table public.work_posts enable row level security;
-alter table public.work_posts force row level security;
-alter table public.work_applications enable row level security;
-alter table public.work_applications force row level security;
+-- Conditionally ensure ENABLE + FORCE ROW LEVEL SECURITY without unnecessary locks on rerun
+do $$
+declare
+  v_rls_wp boolean;
+  v_force_wp boolean;
+  v_rls_wa boolean;
+  v_force_wa boolean;
+begin
+  select relrowsecurity, relforcerowsecurity
+  into v_rls_wp, v_force_wp
+  from pg_class
+  where oid = 'public.work_posts'::regclass;
+
+  if not coalesce(v_rls_wp, false) then
+    alter table public.work_posts enable row level security;
+  end if;
+  if not coalesce(v_force_wp, false) then
+    alter table public.work_posts force row level security;
+  end if;
+
+  select relrowsecurity, relforcerowsecurity
+  into v_rls_wa, v_force_wa
+  from pg_class
+  where oid = 'public.work_applications'::regclass;
+
+  if not coalesce(v_rls_wa, false) then
+    alter table public.work_applications enable row level security;
+  end if;
+  if not coalesce(v_force_wa, false) then
+    alter table public.work_applications force row level security;
+  end if;
+end $$;
 
 commit;

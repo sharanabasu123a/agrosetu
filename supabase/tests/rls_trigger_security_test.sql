@@ -1175,11 +1175,17 @@ declare
   v_rec_unrelated_id uuid := '31111111-1111-4111-8111-111111111104';
   v_rec_admin_id uuid := '31111111-1111-4111-8111-111111111105';
   v_rec_post_id uuid := '41111111-1111-4111-8111-111111111101';
+  v_rec_other_post_id uuid := '41111111-1111-4111-8111-111111111102';
   v_rec_acc_app_id uuid;
   v_rec_pend_app_id uuid;
+  v_rec_other_acc_app_id uuid;
   v_is_definer boolean;
   v_has_public_exec boolean;
   v_has_search_path boolean;
+  v_fn_owner oid;
+  v_ns_owner oid;
+  v_wa_owner oid;
+  v_owner_bypass boolean;
   v_rls_wp boolean;
   v_force_wp boolean;
   v_rls_wa boolean;
@@ -1188,20 +1194,28 @@ declare
   v_updated integer;
   v_helper_res boolean;
 begin
-  -- Verify private.is_accepted_work_applicant(uuid) properties and locked ACLs
+  -- Verify private.is_accepted_work_applicant(uuid) properties, owner privilege, and locked ACLs
   select p.prosecdef,
          coalesce('search_path=' = any(p.proconfig), false),
+         p.proowner,
+         n.nspowner,
+         (r.rolsuper or r.rolbypassrls),
          exists (
            select 1
            from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
            where a.grantee = 0 and a.privilege_type = 'EXECUTE'
          )
-  into v_is_definer, v_has_search_path, v_has_public_exec
+  into v_is_definer, v_has_search_path, v_fn_owner, v_ns_owner, v_owner_bypass, v_has_public_exec
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
+  join pg_roles r on r.oid = p.proowner
   where n.nspname = 'private'
     and p.proname = 'is_accepted_work_applicant'
     and pg_get_function_identity_arguments(p.oid) = 'target_post_id uuid';
+
+  select relowner, relrowsecurity, relforcerowsecurity
+  into v_wa_owner, v_rls_wa, v_force_wa
+  from pg_class where oid = 'public.work_applications'::regclass;
 
   if v_is_definer is distinct from true then
     raise exception 'FAIL: private.is_accepted_work_applicant(uuid) must be SECURITY DEFINER';
@@ -1209,8 +1223,17 @@ begin
   if v_has_search_path is distinct from true then
     raise exception 'FAIL: private.is_accepted_work_applicant(uuid) must set search_path = ''''';
   end if;
-  if v_has_public_exec then
+  if v_owner_bypass is distinct from true then
+    raise exception 'FAIL: owner of private.is_accepted_work_applicant(uuid) lacks SUPERUSER or BYPASSRLS';
+  end if;
+  if v_fn_owner is distinct from v_wa_owner or v_ns_owner is distinct from v_fn_owner then
+    raise exception 'FAIL: schema private and helper owner must match migration table owner';
+  end if;
+  if v_has_public_exec or has_function_privilege('public', 'private.is_accepted_work_applicant(uuid)', 'execute') then
     raise exception 'FAIL: private.is_accepted_work_applicant(uuid) grants EXECUTE to PUBLIC';
+  end if;
+  if has_schema_privilege('public', 'private', 'usage') then
+    raise exception 'FAIL: PUBLIC must NOT have USAGE on schema private';
   end if;
   if has_schema_privilege('anon', 'private', 'usage') then
     raise exception 'FAIL: anon must NOT have USAGE on schema private';
@@ -1221,6 +1244,9 @@ begin
   if has_function_privilege('anon', 'private.is_accepted_work_applicant(uuid)', 'execute') then
     raise exception 'FAIL: anon must NOT execute private.is_accepted_work_applicant(uuid)';
   end if;
+  if has_function_privilege('service_role', 'private.is_accepted_work_applicant(uuid)', 'execute') then
+    raise exception 'FAIL: service_role must NOT hold redundant EXECUTE on private.is_accepted_work_applicant(uuid)';
+  end if;
   if not has_function_privilege('authenticated', 'private.is_accepted_work_applicant(uuid)', 'execute') then
     raise exception 'FAIL: authenticated must retain EXECUTE on private.is_accepted_work_applicant(uuid)';
   end if;
@@ -1228,8 +1254,6 @@ begin
   -- Verify ENABLE + FORCE ROW LEVEL SECURITY remain active on both tables
   select relrowsecurity, relforcerowsecurity into v_rls_wp, v_force_wp
   from pg_class where oid = 'public.work_posts'::regclass;
-  select relrowsecurity, relforcerowsecurity into v_rls_wa, v_force_wa
-  from pg_class where oid = 'public.work_applications'::regclass;
 
   if not (v_rls_wp and v_force_wp and v_rls_wa and v_force_wa) then
     raise exception 'FAIL: FORCE ROW LEVEL SECURITY missing on work_posts or work_applications';
@@ -1257,10 +1281,15 @@ begin
     start_date, expected_duration_value, expected_duration_unit, wage_type, wage_amount,
     latitude, longitude, share_exact_location, status
   )
-  values (
-    v_rec_post_id, v_rec_farmer_id, 'Recursion Regression Post', 'Verifying non-recursive RLS between work_posts and work_applications',
-    'harvesting', 2, current_date + 3, 2, 'days', 'daily', 650, 12.52, 76.89, false, 'published'
-  );
+  values
+    (
+      v_rec_post_id, v_rec_farmer_id, 'Recursion Regression Post', 'Verifying non-recursive RLS between work_posts and work_applications',
+      'harvesting', 2, current_date + 3, 2, 'days', 'daily', 650, 12.52, 76.89, false, 'published'
+    ),
+    (
+      v_rec_other_post_id, v_rec_unrelated_id, 'Other Farmer Post', 'Cross-user membership isolation fixture',
+      'sowing', 1, current_date + 4, 1, 'days', 'daily', 700, 12.54, 76.91, true, 'published'
+    );
 
   -- Submit accepted and pending applications via real RPCs
   perform set_config('request.jwt.claims', json_build_object('sub', v_rec_acc_labour_id, 'role', 'authenticated')::text, true);
@@ -1275,6 +1304,14 @@ begin
   perform set_config('request.jwt.claim.role', 'authenticated', true);
   execute 'set local role authenticated';
   select (public.apply_for_work_post(v_rec_post_id, 'Pending applicant fixture', null)).id into v_rec_pend_app_id;
+  select (public.apply_for_work_post(v_rec_other_post_id, 'Accepted on other post fixture', null)).id into v_rec_other_acc_app_id;
+
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_rec_unrelated_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_rec_unrelated_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+  perform public.decide_work_application(v_rec_other_acc_app_id, 'accepted', 'Accepted on second post');
 
   execute 'reset role';
   perform set_config('request.jwt.claims', json_build_object('sub', v_rec_farmer_id, 'role', 'authenticated')::text, true);
@@ -1332,6 +1369,18 @@ begin
     raise exception 'FAIL: private.is_accepted_work_applicant did not return true for accepted labourer';
   end if;
 
+  -- Accepted labourer on post 1 cannot probe or infer another labourer's accepted membership on post 2
+  select private.is_accepted_work_applicant(v_rec_other_post_id) into v_helper_res;
+  if v_helper_res is distinct from false then
+    raise exception 'FAIL: private.is_accepted_work_applicant leaked membership on another post';
+  end if;
+
+  -- Null post ID must return strict false, never NULL
+  select private.is_accepted_work_applicant(null::uuid) into v_helper_res;
+  if v_helper_res is distinct from false then
+    raise exception 'FAIL: private.is_accepted_work_applicant(null::uuid) did not return false';
+  end if;
+
   select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;
   if v_cnt <> 1 then
     raise exception 'FAIL: accepted labourer could not view permitted work_post after share_exact_location = true';
@@ -1353,6 +1402,11 @@ begin
   select private.is_accepted_work_applicant(v_rec_post_id) into v_helper_res;
   if v_helper_res is distinct from false then
     raise exception 'FAIL: private.is_accepted_work_applicant returned non-false for pending labourer';
+  end if;
+
+  select private.is_accepted_work_applicant(v_rec_other_post_id) into v_helper_res;
+  if v_helper_res is distinct from true then
+    raise exception 'FAIL: private.is_accepted_work_applicant failed for labourer accepted on second post';
   end if;
 
   select count(*) into v_cnt from public.work_posts where id = v_rec_post_id;

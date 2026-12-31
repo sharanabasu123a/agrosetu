@@ -510,14 +510,15 @@ describe("PostgreSQL RLS & migration security invariants", () => {
 });
 
 describe("Migration 0011 work_posts RLS recursion fix", () => {
-  it("defines non-exposed private.is_accepted_work_applicant(uuid) with locked search_path and ACLs", () => {
+  it("defines non-exposed private.is_accepted_work_applicant(uuid) with locked search_path, bypassrls owner check, and least-privilege ACLs", () => {
     expect(phase11Sql).toMatch(/create schema if not exists private;/i);
     expect(phase11Sql).toMatch(
       /revoke all on schema private from public, anon;/i
     );
     expect(phase11Sql).toMatch(
-      /grant usage on schema private to authenticated/i
+      /grant usage on schema private to authenticated;/i
     );
+    expect(phase11Sql).not.toMatch(/to authenticated,\s*service_role/i);
     expect(phase11Sql).toMatch(
       /create or replace function private\.is_accepted_work_applicant\(target_post_id uuid\)/i
     );
@@ -526,14 +527,15 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
     expect(phase11Sql).toMatch(/auth\.uid\(\) is not null/i);
     expect(phase11Sql).toMatch(/wa\.labour_id = auth\.uid\(\)/i);
     expect(phase11Sql).toMatch(
-      /revoke all on function private\.is_accepted_work_applicant\(uuid\) from public, anon;/i
+      /revoke all on function private\.is_accepted_work_applicant\(uuid\) from public, anon, service_role;/i
     );
     expect(phase11Sql).toMatch(
-      /grant execute on function private\.is_accepted_work_applicant\(uuid\) to authenticated/i
+      /grant execute on function private\.is_accepted_work_applicant\(uuid\) to authenticated;/i
     );
+    expect(phase11Sql).toMatch(/r\.rolsuper or r\.rolbypassrls/i);
   });
 
-  it("breaks work_posts <-> work_applications cycle while preserving authorization and FORCE RLS", () => {
+  it("breaks work_posts <-> work_applications cycle while preserving authorization and conditional FORCE RLS", () => {
     expect(phase11Sql).toContain(
       'drop policy if exists "Farmers and accepted workers can select work posts" on public.work_posts;'
     );
@@ -545,7 +547,7 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
       phase11Sql.indexOf(
         'create policy "Farmers and accepted workers can select work posts"'
       ),
-      phase11Sql.indexOf("alter table public.work_posts")
+      phase11Sql.indexOf("from pg_class")
     );
 
     expect(policyBody).toMatch(/auth\.uid\(\) = farmer_id/i);
@@ -564,9 +566,12 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
     );
   });
 
-  it("covers non-recursion, helper ACLs, and unauthorized isolation in SQL and staging tests", () => {
+  it("covers non-recursion, owner/FORCE RLS safety, cross-post isolation, and unauthorized denial in SQL and staging tests", () => {
     expect(sqlRegressionTest).toContain(
       "private.is_accepted_work_applicant(uuid)"
+    );
+    expect(sqlRegressionTest).toContain(
+      "has_schema_privilege('public', 'private', 'usage')"
     );
     expect(sqlRegressionTest).toContain(
       "has_schema_privilege('anon', 'private', 'usage')"
@@ -574,9 +579,16 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
     expect(sqlRegressionTest).toContain(
       "has_function_privilege('anon', 'private.is_accepted_work_applicant(uuid)', 'execute')"
     );
+    expect(sqlRegressionTest).toContain(
+      "has_function_privilege('service_role', 'private.is_accepted_work_applicant(uuid)', 'execute')"
+    );
+    expect(sqlRegressionTest).toContain("v_owner_bypass");
+    expect(sqlRegressionTest).toContain("v_rec_other_post_id");
+    expect(sqlRegressionTest).toContain("null::uuid");
     expect(sqlRegressionTest).toContain("Recursion Regression Post Updated");
     expect(stagingSrc).toContain(
       "prevents work_posts/work_applications RLS recursion (42P17)"
     );
+    expect(stagingSrc).toContain("adminPostSel");
   });
 });

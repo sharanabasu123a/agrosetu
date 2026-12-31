@@ -1333,6 +1333,14 @@ describe.skipIf(!HAS_STAGING_ENV)(
         expect(pendPostSelect.error).toBeNull();
         expect(pendPostSelect.data ?? []).toHaveLength(0);
 
+        // Accepted labour sees only their own application row in work_applications
+        const accOwnApps = await labour.client
+          .from("work_applications")
+          .select("id")
+          .eq("work_post_id", workPostId);
+        expect(accOwnApps.error).toBeNull();
+        expect(accOwnApps.data ?? []).toHaveLength(1);
+
         // Unrelated vehicle owner cannot select work_posts or read applications
         const unrelatedPostSel = await owner.client
           .from("work_posts")
@@ -1347,6 +1355,21 @@ describe.skipIf(!HAS_STAGING_ENV)(
           .eq("work_post_id", workPostId);
         expect(unrelatedAppsSel.error).toBeNull();
         expect(unrelatedAppsSel.data ?? []).toHaveLength(0);
+
+        // Admin can inspect work_posts and work_applications cleanly without recursion
+        const adminPostSel = await admin.client
+          .from("work_posts")
+          .select("id")
+          .eq("id", workPostId);
+        expect(adminPostSel.error).toBeNull();
+        expect(adminPostSel.data ?? []).toHaveLength(1);
+
+        const adminAppsSel = await admin.client
+          .from("work_applications")
+          .select("id")
+          .eq("work_post_id", workPostId);
+        expect(adminAppsSel.error).toBeNull();
+        expect(adminAppsSel.data ?? []).toHaveLength(2);
       },
       30_000
     );
