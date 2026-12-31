@@ -1535,4 +1535,139 @@ begin
   execute 'reset role';
 end $$;
 
+-- ===========================================================================
+-- 14. Migration 0012: report_chat_content 42702 non-ambiguity, auth & ACLs
+-- ===========================================================================
+do $$
+declare
+  v_farmer_id uuid := '11111111-1111-4111-8111-111111111101';
+  v_owner_id uuid := '11111111-1111-4111-8111-111111111102';
+  v_labour_id uuid := '11111111-1111-4111-8111-111111111104';
+  v_dummy_msg_id uuid := '99999999-9999-4999-8999-999999999999';
+  v_conv_id uuid;
+  v_msg_id uuid;
+  v_is_definer boolean;
+  v_has_search_path boolean;
+  v_has_public_exec boolean;
+  v_report_id uuid;
+  v_reason public.chat_report_reason;
+  v_status public.chat_report_status;
+  v_created_at timestamptz;
+begin
+  -- Verify report_chat_content preserves SECURITY DEFINER, search_path = public, and Class B ACLs
+  select p.prosecdef,
+         coalesce('search_path=public' = any(p.proconfig), false),
+         exists (
+           select 1
+           from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
+           where a.grantee = 0 and a.privilege_type = 'EXECUTE'
+         )
+  into v_is_definer, v_has_search_path, v_has_public_exec
+  from pg_proc p
+  join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public'
+    and p.proname = 'report_chat_content'
+    and p.pronargs = 4
+    and p.proargtypes[0] = 'uuid'::regtype
+    and p.proargtypes[1] = 'public.chat_report_reason'::regtype
+    and p.proargtypes[2] = 'text'::regtype
+    and p.proargtypes[3] = 'uuid'::regtype;
+
+  if v_is_definer is distinct from true or v_has_search_path is distinct from true then
+    raise exception 'FAIL: report_chat_content must retain SECURITY DEFINER and search_path = public';
+  end if;
+  if v_has_public_exec or has_function_privilege('public', 'public.report_chat_content(uuid, public.chat_report_reason, text, uuid)', 'execute') then
+    raise exception 'FAIL: report_chat_content must NOT grant EXECUTE to PUBLIC';
+  end if;
+  if has_function_privilege('anon', 'public.report_chat_content(uuid, public.chat_report_reason, text, uuid)', 'execute') then
+    raise exception 'FAIL: anon must NOT execute report_chat_content';
+  end if;
+  if not has_function_privilege('authenticated', 'public.report_chat_content(uuid, public.chat_report_reason, text, uuid)', 'execute') then
+    raise exception 'FAIL: authenticated must retain EXECUTE on report_chat_content';
+  end if;
+
+  select c.id into v_conv_id
+  from public.conversations c
+  where c.farmer_id = v_farmer_id
+    and c.labour_id = v_labour_id
+  order by c.created_at desc
+  limit 1;
+
+  select m.id into v_msg_id
+  from public.chat_messages m
+  where m.conversation_id = v_conv_id
+  order by m.created_at desc
+  limit 1;
+
+  if v_conv_id is null or v_msg_id is null then
+    raise exception 'FAIL: missing conversation/message fixture from Section 7';
+  end if;
+
+  -- A. Participant reporting a specific message exercises both c.id and m.id paths without 42702
+  perform set_config('request.jwt.claims', json_build_object('sub', v_farmer_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_farmer_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  select r.id, r.reason_code, r.status, r.created_at
+  into v_report_id, v_reason, v_status, v_created_at
+  from public.report_chat_content(
+    v_conv_id,
+    'harassment'::public.chat_report_reason,
+    'Regression check reporting message id without 42702 ambiguity',
+    v_msg_id
+  ) r;
+
+  if v_report_id is null or v_reason <> 'harassment' or v_status <> 'open' or v_created_at is null then
+    raise exception 'FAIL: message-scoped report_chat_content returned unexpected row';
+  end if;
+
+  -- B. Participant reporting conversation without target_message_id (NULL path) also succeeds
+  v_report_id := null;
+  select r.id, r.reason_code, r.status, r.created_at
+  into v_report_id, v_reason, v_status, v_created_at
+  from public.report_chat_content(
+    v_conv_id,
+    'spam'::public.chat_report_reason,
+    'Regression check reporting conversation without message id',
+    null::uuid
+  ) r;
+
+  if v_report_id is null or v_reason <> 'spam' or v_status <> 'open' or v_created_at is null then
+    raise exception 'FAIL: conversation-scoped report_chat_content returned unexpected row';
+  end if;
+
+  -- C. Mismatched message_id still rejected cleanly with 22023
+  begin
+    perform * from public.report_chat_content(
+      v_conv_id,
+      'spam'::public.chat_report_reason,
+      'Regression check for non-member message rejection',
+      v_dummy_msg_id
+    );
+    raise exception 'FAIL: report_chat_content accepted nonexistent message_id';
+  exception when sqlstate '22023' then null;
+  end;
+
+  -- D. Unrelated authenticated user remains rejected with 42501
+  execute 'reset role';
+  perform set_config('request.jwt.claims', json_build_object('sub', v_owner_id, 'role', 'authenticated')::text, true);
+  perform set_config('request.jwt.claim.sub', v_owner_id::text, true);
+  perform set_config('request.jwt.claim.role', 'authenticated', true);
+  execute 'set local role authenticated';
+
+  begin
+    perform * from public.report_chat_content(
+      v_conv_id,
+      'spam'::public.chat_report_reason,
+      'Unauthorized non-participant report attempt',
+      v_msg_id
+    );
+    raise exception 'FAIL: non-participant executed report_chat_content successfully';
+  exception when sqlstate '42501' then null;
+  end;
+
+  execute 'reset role';
+end $$;
+
 rollback;

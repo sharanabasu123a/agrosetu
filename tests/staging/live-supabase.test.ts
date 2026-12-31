@@ -1162,6 +1162,14 @@ describe.skipIf(!HAS_STAGING_ENV)(
         const reportId = reportRes.data?.[0]?.id;
         expect(reportId).toBeTruthy();
 
+        const convOnlyReportRes = await farmer.client.rpc("report_chat_content", {
+          target_conversation_id: conversationId,
+          target_reason: "other",
+          report_details: "Conversation-level report without message_id",
+        });
+        expect(convOnlyReportRes.error).toBeNull();
+        expect(convOnlyReportRes.data?.[0]?.id).toBeTruthy();
+
         const farmerEvidenceRead = await farmer.client
           .from("chat_reports")
           .select("evidence_snapshot")

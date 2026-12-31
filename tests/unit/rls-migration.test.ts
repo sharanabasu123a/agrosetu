@@ -14,6 +14,7 @@ import phase7Sql from "../../supabase/migrations/20261229000008_phase7_vehicles_
 import phase8Sql from "../../supabase/migrations/20261229000009_phase8_admin_moderation_fraud_audit.sql?raw";
 import phase10Sql from "../../supabase/migrations/20261231000010_security_hardening.sql?raw";
 import phase11Sql from "../../supabase/migrations/20261231000011_fix_work_posts_rls_recursion.sql?raw";
+import phase12Sql from "../../supabase/migrations/20261231000012_fix_report_chat_content_ambiguity.sql?raw";
 
 describe("PostgreSQL RLS & migration security invariants", () => {
   it("enforces RLS and blocks self-role escalation on public.profiles", () => {
@@ -730,5 +731,62 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
       "prevents work_posts/work_applications RLS recursion (42P17)"
     );
     expect(stagingSrc).toContain("adminPostSel");
+  });
+});
+
+describe("Migration 0012 report_chat_content 42702 ambiguity fix", () => {
+  it("qualifies all table columns inside report_chat_content while preserving signature, behavior, SECURITY DEFINER, search_path, and ACLs", () => {
+    expect(phase12Sql).toMatch(
+      /create or replace function public\.report_chat_content\(\s*target_conversation_id uuid,\s*target_reason public\.chat_report_reason,\s*report_details text,\s*target_message_id uuid default null\s*\)/i
+    );
+    expect(phase12Sql).toMatch(
+      /returns table \(\s*id uuid,\s*reason_code public\.chat_report_reason,\s*status public\.chat_report_status,\s*created_at timestamptz\s*\)/i
+    );
+    expect(phase12Sql).toMatch(/security definer/i);
+    expect(phase12Sql).toMatch(/set search_path = public/i);
+    expect(phase12Sql).toMatch(
+      /select c\.\*\s+into conv\s+from public\.conversations c\s+where c\.id = target_conversation_id;/i
+    );
+    expect(phase12Sql).toMatch(
+      /select m\.\*\s+into msg_rec\s+from public\.chat_messages m\s+where m\.id = target_message_id\s+and m\.conversation_id = target_conversation_id;/i
+    );
+    expect(phase12Sql).toMatch(
+      /insert into public\.chat_reports as cr[\s\S]*?returning cr\.\* into created_report;/i
+    );
+    expect(phase12Sql).toMatch(
+      /public\.is_conversation_participant\(conv\.id, caller_id\)/i
+    );
+    const fnStart = phase12Sql.indexOf("as $$");
+    const fnEnd = phase12Sql.indexOf("$$;", fnStart);
+    expect(fnStart).toBeGreaterThan(-1);
+    expect(fnEnd).toBeGreaterThan(fnStart);
+    const fnBody = phase12Sql.slice(fnStart, fnEnd);
+
+    expect(fnBody).toMatch(/conv\.booking_type = 'vehicle'/i);
+    expect(fnBody).not.toMatch(
+      /(?:where|and)\s+(?:id|reason_code|status|created_at)\s*=/i
+    );
+    expect(fnBody).toMatch(
+      /return query\s+select\s+created_report\.id,\s+created_report\.reason_code,\s+created_report\.status,\s+created_report\.created_at;/i
+    );
+
+    expect(phase12Sql).toMatch(
+      /revoke all on function public\.report_chat_content\(\s*uuid,\s*public\.chat_report_reason,\s*text,\s*uuid\s*\) from public, anon;/i
+    );
+    expect(phase12Sql).toMatch(
+      /grant execute on function public\.report_chat_content\(\s*uuid,\s*public\.chat_report_reason,\s*text,\s*uuid\s*\) to authenticated;/i
+    );
+  });
+
+  it("tests message-scoped, conversation-scoped, mismatched-message, and unauthorized paths in SQL and staging tests", () => {
+    expect(sqlRegressionTest).toContain(
+      "Regression check reporting message id without 42702 ambiguity"
+    );
+    expect(sqlRegressionTest).toContain(
+      "Regression check reporting conversation without message id"
+    );
+    expect(sqlRegressionTest).toContain("v_dummy_msg_id");
+    expect(sqlRegressionTest).toContain("Unauthorized non-participant report attempt");
+    expect(stagingSrc).toContain("convOnlyReportRes");
   });
 });
