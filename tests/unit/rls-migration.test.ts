@@ -1,6 +1,7 @@
 // @vitest-environment node
 import { describe, expect, it } from "vitest";
 import gitignoreText from "../../.gitignore?raw";
+import stagingSrc from "../staging/live-supabase.test.ts?raw";
 import sqlRegressionTest from "../../supabase/tests/rls_trigger_security_test.sql?raw";
 import phase1Sql from "../../supabase/migrations/20261229000001_phase1_auth_profiles.sql?raw";
 import phase2Sql from "../../supabase/migrations/20261229000002_phase2_profiles_and_roles.sql?raw";
@@ -11,6 +12,7 @@ import phase5Sql from "../../supabase/migrations/20261229000006_phase5_bookings_
 import phase6Sql from "../../supabase/migrations/20261229000007_phase6_chat_and_messaging.sql?raw";
 import phase7Sql from "../../supabase/migrations/20261229000008_phase7_vehicles_and_rentals.sql?raw";
 import phase8Sql from "../../supabase/migrations/20261229000009_phase8_admin_moderation_fraud_audit.sql?raw";
+import phase10Sql from "../../supabase/migrations/20261231000010_security_hardening.sql?raw";
 
 describe("PostgreSQL RLS & migration security invariants", () => {
   it("enforces RLS and blocks self-role escalation on public.profiles", () => {
@@ -292,5 +294,168 @@ describe("PostgreSQL RLS & migration security invariants", () => {
 
     expect(sqlRegressionTest).toContain("has_function_privilege('anon'");
     expect(sqlRegressionTest).toContain("has_function_privilege('authenticated'");
+  });
+
+  it("enforces migration 0010 trigger/helper ACLs, closes membership oracle, scopes profile location, and enforces is_active", () => {
+    // 1. Triggers & internal helpers revoked from public, anon, and authenticated
+    for (const sig of [
+      "public.handle_new_user()",
+      "public.sync_user_contact_from_auth()",
+      "public.protect_chat_report_evidence()",
+      "public.prevent_admin_audit_mutation()",
+      "public.is_conversation_participant(uuid, uuid)",
+    ]) {
+      expect(phase10Sql).toContain(sig);
+    }
+
+    expect(phase10Sql).toMatch(
+      /revoke all on function public\.handle_new_user\(\)\s*from public, anon, authenticated;/i
+    );
+    expect(phase10Sql).toMatch(
+      /revoke all on function public\.sync_user_contact_from_auth\(\)\s*from public, anon, authenticated;/i
+    );
+    expect(phase10Sql).toMatch(
+      /revoke all on function public\.protect_chat_report_evidence\(\)\s*from public, anon, authenticated;/i
+    );
+    expect(phase10Sql).toMatch(
+      /revoke all on function public\.prevent_admin_audit_mutation\(\)\s*from public, anon, authenticated;/i
+    );
+    expect(phase10Sql).toMatch(
+      /revoke all on function public\.is_conversation_participant\(uuid, uuid\)\s*from public, anon, authenticated;/i
+    );
+
+    // 2. Inline RLS policies on chat_messages, chat_attachments, and chat_message_reads
+    expect(phase10Sql).toContain("c.id = chat_messages.conversation_id");
+    expect(phase10Sql).toContain("c.id = chat_attachments.conversation_id");
+    expect(phase10Sql).toContain("c.id = chat_message_reads.conversation_id");
+    expect(phase10Sql).toContain("Forbidden: cannot inspect another user conversation membership");
+
+    // 3. Location scoping & authoritative is_active checks in Phase 5 RPCs
+    const locStart = phase10Sql.indexOf("create or replace function public.get_safe_profile_location(");
+    const locEnd = phase10Sql.indexOf("revoke all on function public.get_safe_profile_location(");
+    const locBody = phase10Sql.slice(locStart, locEnd);
+    expect(locBody).toContain("Account profile is inactive or unavailable");
+    expect(locBody).toContain("public.work_applications wa");
+    expect(locBody).toContain("public.work_bookings wb");
+    expect(locBody).toContain("public.vehicle_bookings vb");
+
+    for (const fn of [
+      "create_booking_from_application",
+      "decide_work_application",
+      "withdraw_work_application",
+    ]) {
+      const fnStart = phase10Sql.indexOf(`create or replace function public.${fn}(`);
+      expect(fnStart).toBeGreaterThan(-1);
+      const fnSlice = phase10Sql.slice(fnStart, fnStart + 1200);
+      expect(fnSlice).toContain("into caller_role, caller_active");
+      expect(fnSlice).toContain("if not found or not caller_active then");
+    }
+
+    // 4. SQL regression suite covers 58/58 ACL matrix, 16/16 admin RPCs, oracle & trigger integrity
+    expect(sqlRegressionTest).toContain("unrelated farmer location leaked");
+    expect(sqlRegressionTest).toContain("suspended admin evaluated current_user_is_admin() = true");
+    expect(sqlRegressionTest).toContain("suspended farmer called decide_work_application()");
+    expect(sqlRegressionTest).toContain("v_definer_count <> 58");
+    expect(sqlRegressionTest).toContain("v_missing_definer is not null");
+    expect(sqlRegressionTest).toContain("internal is_conversation_participant oracle allowed cross-user check");
+    expect(sqlRegressionTest).toContain("admin_resolve_booking_dispute('vehicle'");
+    expect(sqlRegressionTest).toContain("admin_scan_fraud_alerts failed deduplication");
+    expect(sqlRegressionTest).toContain("Service-role non-evidence note update preserved trigger integrity");
+  });
+
+  it("enforces complete 58-function ACL matrix, 16/16 admin RPC tests, and grouped anon PostgREST denials", () => {
+
+    const all58Functions = [
+      // Class A (10)
+      "handle_new_user",
+      "sync_user_contact_from_auth",
+      "protect_chat_report_evidence",
+      "prevent_admin_audit_mutation",
+      "emit_booking_notification",
+      "emit_chat_notification",
+      "emit_vehicle_booking_notification",
+      "emit_admin_user_notification",
+      "append_admin_audit_log",
+      "is_conversation_participant",
+      // Class B (32)
+      "apply_for_work_post",
+      "block_chat_user",
+      "create_booking_from_application",
+      "current_user_is_admin",
+      "decide_work_application",
+      "get_applications_for_work_post",
+      "get_booking_detail",
+      "get_conversation_detail",
+      "get_conversation_messages",
+      "get_my_bookings",
+      "get_my_conversations",
+      "get_my_labour_applications",
+      "get_my_vehicle_bookings",
+      "get_or_create_booking_conversation",
+      "get_or_create_vehicle_booking_conversation",
+      "get_safe_profile_location",
+      "get_vehicle_booking_detail",
+      "get_vehicle_detail",
+      "get_work_post_detail",
+      "mark_conversation_read",
+      "mark_notification_read",
+      "report_chat_content",
+      "request_vehicle_booking",
+      "search_nearby_labour",
+      "search_nearby_vehicles",
+      "search_nearby_work_posts",
+      "send_chat_message",
+      "submit_user_verification_request",
+      "transition_booking_status",
+      "transition_vehicle_booking_status",
+      "unblock_chat_user",
+      "withdraw_work_application",
+      // Class C (16)
+      "get_admin_dashboard_summary",
+      "admin_list_users",
+      "admin_set_user_suspension",
+      "admin_list_verification_requests",
+      "admin_review_verification",
+      "admin_list_vehicle_documents",
+      "admin_log_vehicle_document_access",
+      "admin_review_vehicle_document",
+      "admin_list_chat_reports",
+      "admin_moderate_chat_report",
+      "admin_list_booking_disputes",
+      "admin_resolve_booking_dispute",
+      "admin_scan_fraud_alerts",
+      "admin_list_fraud_alerts",
+      "admin_review_fraud_alert",
+      "admin_list_audit_logs",
+    ];
+
+    expect(all58Functions).toHaveLength(58);
+
+    // Every one of 58 functions is covered in SQL ACL matrix, SQL anon execution test, and PostgREST staging anon groups
+    for (const fn of all58Functions) {
+      expect(sqlRegressionTest).toContain(`public.${fn}(`);
+      expect(stagingSrc).toContain(`fn: "${fn}"`);
+    }
+
+    // Active-admin 16/16 functional assertions present in Section 11c of SQL regression suite
+    const activeAdminSection = sqlRegressionTest.slice(
+      sqlRegressionTest.indexOf("-- 11c. Restored active admin succeeds")
+    );
+    for (const adminFn of all58Functions.slice(42)) {
+      expect(activeAdminSection).toContain(`public.${adminFn}(`);
+    }
+
+    expect(stagingSrc).toContain("anonDeniedRpcGroups");
+    for (const group of [
+      "authAndProfiles",
+      "discoveryAndWork",
+      "workBookingsAndNotifications",
+      "chatAndMessaging",
+      "vehiclesAndRentals",
+      "verificationAndAdminModeration",
+      "triggerAndInternalHelpers",
+    ]) {
+      expect(stagingSrc).toContain(group);
+    }
   });
 });

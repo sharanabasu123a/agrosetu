@@ -380,25 +380,299 @@ describe.skipIf(!HAS_STAGING_ENV)(
           .list(owner.id);
         expect(storageRes.data ?? []).toHaveLength(0);
 
-        // Anonymous RPC privilege denials + authenticated permission retention
-        const anonLocRes = await anonClient.rpc("get_safe_profile_location", {
-          target_user_id: farmer.id,
-        });
-        expect(anonLocRes.error).not.toBeNull();
+        // Anonymous RPC privilege denials across all externally callable PostgREST RPCs & internal Class A functions
+        const ZERO_UUID = "00000000-0000-4000-8000-000000000001";
+        const anonDeniedRpcGroups: Record<
+          string,
+          Array<{ fn: string; args?: Record<string, unknown> }>
+        > = {
+          authAndProfiles: [
+            { fn: "current_user_is_admin" },
+            {
+              fn: "get_safe_profile_location",
+              args: { target_user_id: farmer.id },
+            },
+          ],
+          discoveryAndWork: [
+            {
+              fn: "search_nearby_labour",
+              args: { center_lat: 12.52, center_lng: 76.89 },
+            },
+            {
+              fn: "search_nearby_work_posts",
+              args: { center_lat: 12.52, center_lng: 76.89 },
+            },
+            { fn: "get_work_post_detail", args: { target_post_id: ZERO_UUID } },
+            { fn: "apply_for_work_post", args: { target_post_id: ZERO_UUID } },
+            {
+              fn: "withdraw_work_application",
+              args: { target_application_id: ZERO_UUID },
+            },
+            {
+              fn: "decide_work_application",
+              args: { target_application_id: ZERO_UUID, next_status: "rejected" },
+            },
+            {
+              fn: "get_applications_for_work_post",
+              args: { target_post_id: ZERO_UUID },
+            },
+            { fn: "get_my_labour_applications" },
+          ],
+          workBookingsAndNotifications: [
+            {
+              fn: "create_booking_from_application",
+              args: { target_application_id: ZERO_UUID },
+            },
+            {
+              fn: "transition_booking_status",
+              args: {
+                target_booking_id: ZERO_UUID,
+                booking_action: "confirm",
+              },
+            },
+            { fn: "get_my_bookings" },
+            { fn: "get_booking_detail", args: { target_booking_id: ZERO_UUID } },
+            { fn: "mark_notification_read" },
+          ],
+          chatAndMessaging: [
+            {
+              fn: "is_conversation_participant",
+              args: {
+                target_conversation_id: ZERO_UUID,
+                target_user_id: farmer.id,
+              },
+            },
+            {
+              fn: "get_or_create_booking_conversation",
+              args: { target_booking_id: ZERO_UUID },
+            },
+            { fn: "get_my_conversations" },
+            {
+              fn: "get_conversation_detail",
+              args: { target_conversation_id: ZERO_UUID },
+            },
+            {
+              fn: "get_conversation_messages",
+              args: { target_conversation_id: ZERO_UUID },
+            },
+            {
+              fn: "send_chat_message",
+              args: { target_conversation_id: ZERO_UUID },
+            },
+            {
+              fn: "mark_conversation_read",
+              args: { target_conversation_id: ZERO_UUID },
+            },
+            {
+              fn: "block_chat_user",
+              args: { target_conversation_id: ZERO_UUID },
+            },
+            {
+              fn: "unblock_chat_user",
+              args: { target_conversation_id: ZERO_UUID },
+            },
+            {
+              fn: "report_chat_content",
+              args: {
+                target_conversation_id: ZERO_UUID,
+                target_reason: "spam",
+                report_details: "Anon PostgREST probe details",
+              },
+            },
+          ],
+          vehiclesAndRentals: [
+            {
+              fn: "search_nearby_vehicles",
+              args: { center_lat: 12.52, center_lng: 76.89 },
+            },
+            {
+              fn: "get_vehicle_detail",
+              args: { target_vehicle_id: ZERO_UUID },
+            },
+            {
+              fn: "request_vehicle_booking",
+              args: {
+                target_vehicle_id: ZERO_UUID,
+                requested_start_at: "2027-01-01T08:00:00Z",
+                requested_end_at: "2027-01-01T12:00:00Z",
+              },
+            },
+            {
+              fn: "transition_vehicle_booking_status",
+              args: {
+                target_booking_id: ZERO_UUID,
+                booking_action: "accept",
+              },
+            },
+            { fn: "get_my_vehicle_bookings" },
+            {
+              fn: "get_vehicle_booking_detail",
+              args: { target_booking_id: ZERO_UUID },
+            },
+            {
+              fn: "get_or_create_vehicle_booking_conversation",
+              args: { target_vehicle_booking_id: ZERO_UUID },
+            },
+          ],
+          verificationAndAdminModeration: [
+            { fn: "submit_user_verification_request" },
+            { fn: "get_admin_dashboard_summary" },
+            { fn: "admin_list_users" },
+            {
+              fn: "admin_set_user_suspension",
+              args: {
+                target_user_id: farmer.id,
+                next_active: false,
+                reason_text: "Anon tamper attempt",
+              },
+            },
+            { fn: "admin_list_verification_requests" },
+            {
+              fn: "admin_review_verification",
+              args: { target_request_id: ZERO_UUID, next_status: "approved" },
+            },
+            { fn: "admin_list_vehicle_documents" },
+            {
+              fn: "admin_log_vehicle_document_access",
+              args: { target_doc_id: ZERO_UUID },
+            },
+            {
+              fn: "admin_review_vehicle_document",
+              args: { target_doc_id: ZERO_UUID, next_status: "rejected" },
+            },
+            { fn: "admin_list_chat_reports" },
+            {
+              fn: "admin_moderate_chat_report",
+              args: { target_report_id: ZERO_UUID, next_status: "resolved" },
+            },
+            { fn: "admin_list_booking_disputes" },
+            {
+              fn: "admin_resolve_booking_dispute",
+              args: {
+                booking_kind: "work",
+                target_booking_id: ZERO_UUID,
+                decision_action: "resolve_complete",
+                reason_text: "Anon tamper attempt",
+              },
+            },
+            { fn: "admin_scan_fraud_alerts" },
+            { fn: "admin_list_fraud_alerts" },
+            {
+              fn: "admin_review_fraud_alert",
+              args: {
+                target_alert_id: ZERO_UUID,
+                next_status: "dismissed_false_positive",
+              },
+            },
+            { fn: "admin_list_audit_logs" },
+          ],
+          triggerAndInternalHelpers: [
+            { fn: "handle_new_user" },
+            { fn: "sync_user_contact_from_auth" },
+            { fn: "protect_chat_report_evidence" },
+            { fn: "prevent_admin_audit_mutation" },
+            {
+              fn: "emit_booking_notification",
+              args: {
+                target_recipient_id: farmer.id,
+                target_actor_id: owner.id,
+                target_booking_id: ZERO_UUID,
+                target_post_id: ZERO_UUID,
+                target_event_type: "t",
+                target_title: "t",
+                target_body: "t",
+                target_dedupe_key: "k",
+              },
+            },
+            {
+              fn: "emit_chat_notification",
+              args: {
+                target_recipient_id: farmer.id,
+                target_actor_id: owner.id,
+                target_conversation_id: ZERO_UUID,
+                target_booking_id: ZERO_UUID,
+                target_post_id: ZERO_UUID,
+                target_title: "t",
+                target_body: "t",
+                target_dedupe_key: "k",
+              },
+            },
+            {
+              fn: "emit_vehicle_booking_notification",
+              args: {
+                target_recipient_id: farmer.id,
+                target_actor_id: owner.id,
+                target_vehicle_booking_id: ZERO_UUID,
+                target_vehicle_id: ZERO_UUID,
+                target_event_type: "t",
+                target_title: "t",
+                target_body: "t",
+                target_dedupe_key: "k",
+              },
+            },
+            {
+              fn: "emit_admin_user_notification",
+              args: {
+                target_recipient_id: farmer.id,
+                target_actor_id: owner.id,
+                notif_event_type: "t",
+                notif_title: "t",
+                notif_body: "t",
+                dedupe_identifier: "k",
+              },
+            },
+            {
+              fn: "append_admin_audit_log",
+              args: {
+                actor_admin_id: owner.id,
+                act_type: "fraud_scan_run",
+                ent_type: "system",
+              },
+            },
+          ],
+        };
 
-        const anonConvRes = await anonClient.rpc("is_conversation_participant", {
-          target_conversation_id: "00000000-0000-4000-8000-000000000001",
-          target_user_id: farmer.id,
-        });
-        expect(anonConvRes.error).not.toBeNull();
+        const rawAnonRpc = anonClient.rpc.bind(anonClient) as unknown as (
+          fn: string,
+          args?: Record<string, unknown>
+        ) => Promise<{ error: { code?: string; message?: string } | null }>;
 
-        const anonAdminCheck = await anonClient.rpc("current_user_is_admin");
-        expect(anonAdminCheck.error).not.toBeNull();
+        for (const [groupName, specs] of Object.entries(anonDeniedRpcGroups)) {
+          for (const spec of specs) {
+            const rpcRes = await rawAnonRpc(spec.fn, spec.args ?? {});
+            expect(
+              rpcRes.error,
+              `Anon PostgREST RPC ${groupName}.${spec.fn} unexpectedly succeeded`
+            ).not.toBeNull();
+            expect(extractNonSecretErrorCode(rpcRes.error)).not.toBe("");
+          }
+        }
 
         const farmerLocRes = await farmer.client.rpc("get_safe_profile_location", {
           target_user_id: farmer.id,
         });
         expect(farmerLocRes.error).toBeNull();
+        expect(farmerLocRes.data ?? []).toHaveLength(1);
+
+        // Unrelated user location lookup must return 0 rows
+        const unrelatedLocRes = await farmer.client.rpc(
+          "get_safe_profile_location",
+          {
+            target_user_id: secondLabour.id,
+          }
+        );
+        expect(unrelatedLocRes.error).toBeNull();
+        expect(unrelatedLocRes.data ?? []).toHaveLength(0);
+
+        // Authenticated client cannot call is_conversation_participant directly (oracle closed)
+        const authOracleRes = await farmer.client.rpc(
+          "is_conversation_participant",
+          {
+            target_conversation_id: "00000000-0000-4000-8000-000000000001",
+            target_user_id: owner.id,
+          }
+        );
+        expect(authOracleRes.error).not.toBeNull();
 
         const farmerAdminCheck = await farmer.client.rpc("current_user_is_admin");
         expect(farmerAdminCheck.error).toBeNull();
@@ -470,6 +744,19 @@ describe.skipIf(!HAS_STAGING_ENV)(
           reason_text: "Trigger admin test suspend",
         });
         expect(suspendRes.error).toBeNull();
+
+        // Suspended account holding existing JWT cannot use location or mutation RPCs
+        const suspendedLocRes = await secondLabour.client.rpc(
+          "get_safe_profile_location",
+          { target_user_id: secondLabour.id }
+        );
+        expect(suspendedLocRes.error).not.toBeNull();
+
+        const suspendedWithdrawRes = await secondLabour.client.rpc(
+          "withdraw_work_application",
+          { target_application_id: "00000000-0000-4000-8000-000000000009" }
+        );
+        expect(suspendedWithdrawRes.error).not.toBeNull();
 
         const restoreRes = await admin.client.rpc("admin_set_user_suspension", {
           target_user_id: secondLabour.id,
