@@ -1,0 +1,129 @@
+name: CD — Staging Migrations, Verification & Artifact
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      run_live_tests:
+        description: "Execute live staging security suite after pushing migrations"
+        required: false
+        default: "true"
+        type: choice
+        options:
+          - "true"
+          - "false"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-staging
+  cancel-in-progress: false
+
+jobs:
+  staging-deploy:
+    name: Staging Migrations, Live Verification & SSR Artifact
+    runs-on: ubuntu-latest
+    environment: staging
+    if: github.event_name == 'workflow_dispatch' || vars.ENABLE_STAGING_CD == 'true'
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate staging environment configuration
+        env:
+          STAGING_REF: ${{ vars.STAGING_SUPABASE_PROJECT_REF }}
+          HAS_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
+          HAS_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD != '' }}
+          HAS_PUBLIC_URL: ${{ (secrets.STAGING_PUBLIC_SUPABASE_URL || vars.STAGING_PUBLIC_SUPABASE_URL) != '' }}
+          HAS_PUBLIC_ANON: ${{ (secrets.STAGING_PUBLIC_SUPABASE_ANON_KEY || vars.STAGING_PUBLIC_SUPABASE_ANON_KEY) != '' }}
+        run: |
+          if [ -z "$STAGING_REF" ] || [ "$HAS_ACCESS_TOKEN" != "true" ] || [ "$HAS_DB_PASSWORD" != "true" ]; then
+            echo "::error::Configure staging vars/secrets: STAGING_SUPABASE_PROJECT_REF, SUPABASE_ACCESS_TOKEN, and SUPABASE_DB_PASSWORD."
+            exit 1
+          fi
+          if [ "$HAS_PUBLIC_URL" != "true" ] || [ "$HAS_PUBLIC_ANON" != "true" ]; then
+            echo "::error::Configure STAGING_PUBLIC_SUPABASE_URL and STAGING_PUBLIC_SUPABASE_ANON_KEY in the staging GitHub Environment."
+            exit 1
+          fi
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: latest
+
+      - name: Link staging project & preview migrations (never resets remote DB)
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          STAGING_REF: ${{ vars.STAGING_SUPABASE_PROJECT_REF }}
+        run: |
+          supabase link --project-ref "$STAGING_REF"
+          supabase db push --dry-run
+
+      - name: Push pending migrations to staging Supabase
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+        run: supabase db push
+
+      - name: Run typecheck & unit tests
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Run isolated live staging security & PostgREST suite
+        if: github.event_name == 'push' || inputs.run_live_tests == 'true'
+        env:
+          AGRO_STAGING_SUPABASE_URL: ${{ secrets.AGRO_STAGING_SUPABASE_URL || secrets.STAGING_PUBLIC_SUPABASE_URL || vars.STAGING_PUBLIC_SUPABASE_URL }}
+          AGRO_STAGING_SUPABASE_ANON_KEY: ${{ secrets.AGRO_STAGING_SUPABASE_ANON_KEY || secrets.STAGING_PUBLIC_SUPABASE_ANON_KEY || vars.STAGING_PUBLIC_SUPABASE_ANON_KEY }}
+          AGRO_STAGING_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.AGRO_STAGING_SUPABASE_SERVICE_ROLE_KEY }}
+          AGRO_STAGING_CONFIRMED: "true"
+          AGRO_STAGING_ALLOW_LOCALHOST: "false"
+          AGRO_PRODUCTION_SUPABASE_URL: ${{ vars.AGRO_PRODUCTION_SUPABASE_URL || secrets.AGRO_PRODUCTION_SUPABASE_URL }}
+        run: |
+          if [ -z "$AGRO_STAGING_SUPABASE_SERVICE_ROLE_KEY" ]; then
+            echo "::error::Missing AGRO_STAGING_SUPABASE_SERVICE_ROLE_KEY in staging environment secrets."
+            exit 1
+          fi
+          npm run test:staging
+
+      - name: Build staging Astro Node SSR bundle
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+          PUBLIC_APP_ORIGIN: ${{ vars.STAGING_APP_ORIGIN || 'https://staging.example.invalid' }}
+          APP_ORIGIN: ${{ vars.STAGING_APP_ORIGIN || 'https://staging.example.invalid' }}
+          TRUSTED_ORIGINS: ${{ vars.STAGING_TRUSTED_ORIGINS || vars.STAGING_APP_ORIGIN || 'https://staging.example.invalid' }}
+          PUBLIC_SUPABASE_URL: ${{ secrets.STAGING_PUBLIC_SUPABASE_URL || vars.STAGING_PUBLIC_SUPABASE_URL }}
+          PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.STAGING_PUBLIC_SUPABASE_ANON_KEY || vars.STAGING_PUBLIC_SUPABASE_ANON_KEY }}
+          PUBLIC_MAPLIBRE_STYLE_URL: ${{ vars.PUBLIC_MAPLIBRE_STYLE_URL }}
+        run: |
+          npm run build
+          test -f dist/server/entry.mjs
+
+      - name: Package staging Node SSR release archive
+        env:
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          mkdir -p release-artifacts
+          tar -czf "release-artifacts/agro-setu-staging-${SHORT_SHA:0:7}-node-ssr.tar.gz" dist package.json package-lock.json .env.example
+          (cd release-artifacts && sha256sum "agro-setu-staging-${SHORT_SHA:0:7}-node-ssr.tar.gz" > "agro-setu-staging-${SHORT_SHA:0:7}-node-ssr.tar.gz.sha256")
+
+      - name: Upload staging Node SSR artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agro-setu-staging-node-ssr
+          path: release-artifacts/
+          retention-days: 14
+          if-no-files-found: error

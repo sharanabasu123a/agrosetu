@@ -1,0 +1,136 @@
+name: CI — Lint, Tests, Build & Local Supabase Verification
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  quality-and-build:
+    name: Typecheck, Vitest & Astro SSR Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck
+        run: npm run typecheck
+
+      - name: Run unit & security invariant tests
+        run: npm test
+
+      - name: Build Astro Node SSR server
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+        run: npm run build
+
+      - name: Verify built Node SSR entrypoint
+        run: |
+          test -f dist/server/entry.mjs
+          node --check dist/server/entry.mjs
+
+      - name: Upload Node SSR build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agro-setu-ci-node-ssr
+          path: |
+            dist/
+            package.json
+            package-lock.json
+            .env.example
+          retention-days: 7
+          if-no-files-found: error
+
+  supabase-local-verification:
+    name: Replay Migrations, SQL Security Suite & Live Local Staging Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: latest
+
+      - name: Start isolated local Supabase stack and apply migrations 0001-0010
+        run: |
+          supabase start --exclude studio,imgproxy,edge-runtime,logflare,vector,supavisor,mailpit
+
+      - name: Export masked local Supabase credentials for verification
+        run: |
+          node - <<'EOF'
+          const { execFileSync } = require("node:child_process");
+          const fs = require("node:fs");
+          const envOut = execFileSync("supabase", ["status", "-o", "env"], { encoding: "utf8" });
+          const parsed = {};
+          for (const line of envOut.split(/\r?\n/)) {
+            const match = line.match(/^([A-Z0-9_]+)=(.*)$/);
+            if (!match) continue;
+            parsed[match[1]] = match[2].trim().replace(/^["']|["']$/g, "");
+          }
+          const dbUrl = parsed.DB_URL || "";
+          const apiUrl = parsed.API_URL || "";
+          const anonKey = parsed.ANON_KEY || parsed.PUBLISHABLE_KEY || "";
+          const serviceKey = parsed.SERVICE_ROLE_KEY || parsed.SECRET_KEY || "";
+          if (!dbUrl || !apiUrl || !anonKey || !serviceKey) {
+            throw new Error("Missing expected local Supabase status variables.");
+          }
+          for (const secret of [dbUrl, anonKey, serviceKey]) {
+            console.log(`::add-mask::${secret}`);
+          }
+          const envLines = [
+            `LOCAL_DB_URL=${dbUrl}`,
+            `AGRO_STAGING_SUPABASE_URL=${apiUrl}`,
+            `AGRO_STAGING_SUPABASE_ANON_KEY=${anonKey}`,
+            `AGRO_STAGING_SUPABASE_SERVICE_ROLE_KEY=${serviceKey}`,
+            "AGRO_STAGING_CONFIRMED=true",
+            "AGRO_STAGING_ALLOW_LOCALHOST=true",
+          ];
+          fs.appendFileSync(process.env.GITHUB_ENV, envLines.join("\n") + "\n");
+          EOF
+
+      - name: Ensure PostgreSQL client is available
+        run: |
+          if ! command -v psql >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-client
+          fi
+
+      - name: Execute PostgreSQL rollback security regression suite (58/58 ACLs, 16/16 admin, triggers)
+        run: psql "$LOCAL_DB_URL" -v ON_ERROR_STOP=1 -f supabase/tests/rls_trigger_security_test.sql
+
+      - name: Execute live staging integration suite against local Supabase
+        run: npm run test:staging
+
+      - name: Stop local Supabase stack
+        if: always()
+        run: supabase stop --no-backup || true

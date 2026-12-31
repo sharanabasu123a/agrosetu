@@ -1,0 +1,172 @@
+name: CD — Production Migrations & Node SSR Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      release_version:
+        description: "Release version label (e.g. v1.0.0)"
+        required: true
+        default: "manual-build"
+        type: string
+      apply_migrations:
+        description: "Push Supabase migrations to production environment"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-production
+  cancel-in-progress: false
+
+jobs:
+  build-and-package:
+    name: Verify Tests & Package Node SSR Release Artifact
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 20
+    outputs:
+      version_label: ${{ steps.meta.outputs.version_label }}
+      archive_name: ${{ steps.package.outputs.archive_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Determine release version label
+        id: meta
+        env:
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_VERSION: ${{ inputs.release_version }}
+        run: |
+          if [ -n "$INPUT_VERSION" ]; then
+            SAFE_VER=$(echo "$INPUT_VERSION" | tr -cd 'A-Za-z0-9._-')
+          else
+            SAFE_VER=$(echo "$REF_NAME" | tr -cd 'A-Za-z0-9._-')
+          fi
+          echo "version_label=${SAFE_VER:-build}" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run TypeScript typecheck & Vitest suite
+        run: |
+          npm run typecheck
+          npm test
+
+      - name: Build production Astro Node SSR bundle
+        env:
+          ASTRO_TELEMETRY_DISABLED: "1"
+          PUBLIC_APP_ORIGIN: ${{ vars.PROD_APP_ORIGIN || 'https://app.example.invalid' }}
+          APP_ORIGIN: ${{ vars.PROD_APP_ORIGIN || 'https://app.example.invalid' }}
+          TRUSTED_ORIGINS: ${{ vars.PROD_TRUSTED_ORIGINS || vars.PROD_APP_ORIGIN || 'https://app.example.invalid' }}
+          PUBLIC_SUPABASE_URL: ${{ secrets.PROD_PUBLIC_SUPABASE_URL || vars.PROD_PUBLIC_SUPABASE_URL }}
+          PUBLIC_SUPABASE_ANON_KEY: ${{ secrets.PROD_PUBLIC_SUPABASE_ANON_KEY || vars.PROD_PUBLIC_SUPABASE_ANON_KEY }}
+          PUBLIC_MAPLIBRE_STYLE_URL: ${{ vars.PUBLIC_MAPLIBRE_STYLE_URL }}
+        run: |
+          if [ -z "$PUBLIC_SUPABASE_URL" ] || [ -z "$PUBLIC_SUPABASE_ANON_KEY" ]; then
+            echo "::warning::PROD_PUBLIC_SUPABASE_URL / PROD_PUBLIC_SUPABASE_ANON_KEY not set in production environment; browser bundle will rely on SSR/env defaults."
+          fi
+          npm run build
+          test -f dist/server/entry.mjs
+          node --check dist/server/entry.mjs
+
+      - name: Package portable Node SSR release tarball (zero secrets bundled)
+        id: package
+        env:
+          VER: ${{ steps.meta.outputs.version_label }}
+        run: |
+          ARCHIVE="agro-setu-${VER}-node-ssr.tar.gz"
+          mkdir -p release-artifacts
+          tar -czf "release-artifacts/${ARCHIVE}" dist package.json package-lock.json .env.example
+          (cd release-artifacts && sha256sum "${ARCHIVE}" > "${ARCHIVE}.sha256")
+          echo "archive_name=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Node SSR release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agro-setu-production-node-ssr
+          path: release-artifacts/
+          retention-days: 30
+          if-no-files-found: error
+
+  supabase-production-migrations:
+    name: Push Forward Migrations to Production Supabase
+    runs-on: ubuntu-latest
+    needs: build-and-package
+    environment: production
+    if: (startsWith(github.ref, 'refs/tags/v') && vars.ENABLE_PRODUCTION_DB_PUSH == 'true') || (github.event_name == 'workflow_dispatch' && inputs.apply_migrations == 'true')
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate production Supabase secrets
+        env:
+          PROD_REF: ${{ vars.PROD_SUPABASE_PROJECT_REF }}
+          HAS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN != '' }}
+          HAS_PW: ${{ secrets.SUPABASE_DB_PASSWORD != '' }}
+        run: |
+          if [ -z "$PROD_REF" ] || [ "$HAS_TOKEN" != "true" ] || [ "$HAS_PW" != "true" ]; then
+            echo "::error::Configure PROD_SUPABASE_PROJECT_REF, SUPABASE_ACCESS_TOKEN, and SUPABASE_DB_PASSWORD in the production GitHub Environment."
+            exit 1
+          fi
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@v3
+        with:
+          version: latest
+
+      - name: Link production project, dry-run, and push forward migrations
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+          PROD_REF: ${{ vars.PROD_SUPABASE_PROJECT_REF }}
+        run: |
+          supabase link --project-ref "$PROD_REF"
+          supabase db push --dry-run
+          supabase db push
+
+  publish-github-release:
+    name: Publish GitHub Release with Node SSR Bundle
+    runs-on: ubuntu-latest
+    needs: [build-and-package, supabase-production-migrations]
+    if: always() && startsWith(github.ref, 'refs/tags/v') && needs.build-and-package.result == 'success' && (needs.supabase-production-migrations.result == 'success' || needs.supabase-production-migrations.result == 'skipped')
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download release artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: agro-setu-production-node-ssr
+          path: release-artifacts/
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ github.ref_name }}
+          ARCHIVE_NAME: ${{ needs.build-and-package.outputs.archive_name }}
+        run: |
+          gh release create "$TAG_NAME" \
+            "release-artifacts/${ARCHIVE_NAME}" \
+            "release-artifacts/${ARCHIVE_NAME}.sha256" \
+            --title "Agro Setu ${TAG_NAME}" \
+            --generate-notes \
+            --verify-tag
