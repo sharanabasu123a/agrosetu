@@ -510,7 +510,7 @@ describe("PostgreSQL RLS & migration security invariants", () => {
 });
 
 describe("Migration 0011 work_posts RLS recursion fix", () => {
-  it("defines non-exposed private.is_accepted_work_applicant(uuid) with locked search_path, bypassrls owner check, and least-privilege ACLs", () => {
+  it("defines non-exposed private.is_accepted_work_applicant(uuid) with locked search_path, catalog preflight check, and least-privilege ACLs", () => {
     expect(phase11Sql).toMatch(/create schema if not exists private;/i);
     expect(phase11Sql).toMatch(
       /revoke all on schema private from public, anon;/i
@@ -532,7 +532,134 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
     expect(phase11Sql).toMatch(
       /grant execute on function private\.is_accepted_work_applicant\(uuid\) to authenticated;/i
     );
-    expect(phase11Sql).toMatch(/r\.rolsuper or r\.rolbypassrls/i);
+
+    const preflightStart = phase11Sql.indexOf("select (r.rolsuper or r.rolbypassrls)");
+    const preflightEnd = phase11Sql.indexOf("end $$;", preflightStart);
+    expect(preflightStart).toBeGreaterThan(-1);
+    expect(preflightEnd).toBeGreaterThan(preflightStart);
+    const preflightSql = phase11Sql.slice(preflightStart, preflightEnd);
+
+    expect(preflightSql).toMatch(/join pg_namespace n on n\.oid = p\.pronamespace/i);
+    expect(preflightSql).toMatch(/join pg_roles r on r\.oid = p\.proowner/i);
+    expect(preflightSql).toMatch(/where n\.nspname = 'private'/i);
+    expect(preflightSql).toMatch(/and p\.proname = 'is_accepted_work_applicant'/i);
+    expect(preflightSql).toMatch(/and p\.pronargs = 1/i);
+    expect(preflightSql).toMatch(/and p\.proargtypes\[0\] = 'uuid'::regtype/i);
+    expect(preflightSql).not.toMatch(/pg_get_function_identity_arguments/i);
+    expect(phase11Sql).not.toMatch(/pg_get_function_identity_arguments/i);
+  });
+
+  it("validates migration 0011 preflight finds the helper via catalog metadata and enforces owner SUPERUSER/BYPASSRLS", () => {
+    const preflightStart = phase11Sql.indexOf("select (r.rolsuper or r.rolbypassrls)");
+    const preflightEnd = phase11Sql.indexOf("end $$;", preflightStart);
+    const preflightSql = phase11Sql.slice(preflightStart, preflightEnd);
+
+    // Confirm the SQL query uses parameter-name-independent catalog predicates
+    expect(preflightSql).toMatch(/p\.pronargs = 1/);
+    expect(preflightSql).toMatch(/p\.proargtypes\[0\] = 'uuid'::regtype/);
+    expect(preflightSql).toMatch(/if v_owner_bypass is distinct from true then\s+raise exception/i);
+
+    type CatalogRole = { oid: number; rolname: string; rolsuper: boolean; rolbypassrls: boolean };
+    type CatalogProc = {
+      pronamespace: string;
+      proname: string;
+      pronargs: number;
+      proargtypes: string[];
+      proowner: number;
+    };
+
+    const runCatalogPreflight = (procs: CatalogProc[], roles: CatalogRole[]): boolean => {
+      const matched = procs.find(
+        (p) =>
+          p.pronamespace === "private" &&
+          p.proname === "is_accepted_work_applicant" &&
+          p.pronargs === 1 &&
+          p.proargtypes[0] === "uuid"
+      );
+      if (!matched) {
+        return false;
+      }
+      const owner = roles.find((r) => r.oid === matched.proowner);
+      return owner ? owner.rolsuper || owner.rolbypassrls : false;
+    };
+
+    // Hosted Supabase postgres role (non-superuser with BYPASSRLS) passes
+    expect(
+      runCatalogPreflight(
+        [
+          {
+            pronamespace: "private",
+            proname: "is_accepted_work_applicant",
+            pronargs: 1,
+            proargtypes: ["uuid"],
+            proowner: 10,
+          },
+        ],
+        [{ oid: 10, rolname: "postgres", rolsuper: false, rolbypassrls: true }]
+      )
+    ).toBe(true);
+
+    // Local superuser postgres role passes
+    expect(
+      runCatalogPreflight(
+        [
+          {
+            pronamespace: "private",
+            proname: "is_accepted_work_applicant",
+            pronargs: 1,
+            proargtypes: ["uuid"],
+            proowner: 10,
+          },
+        ],
+        [{ oid: 10, rolname: "postgres", rolsuper: true, rolbypassrls: false }]
+      )
+    ).toBe(true);
+
+    // Unprivileged owner lacking SUPERUSER and BYPASSRLS fails preflight
+    expect(
+      runCatalogPreflight(
+        [
+          {
+            pronamespace: "private",
+            proname: "is_accepted_work_applicant",
+            pronargs: 1,
+            proargtypes: ["uuid"],
+            proowner: 20,
+          },
+        ],
+        [{ oid: 20, rolname: "authenticated", rolsuper: false, rolbypassrls: false }]
+      )
+    ).toBe(false);
+
+    // Wrong arity/type/schema does not match helper (v_owner_bypass stays null -> fails)
+    expect(
+      runCatalogPreflight(
+        [
+          {
+            pronamespace: "public",
+            proname: "is_accepted_work_applicant",
+            pronargs: 1,
+            proargtypes: ["uuid"],
+            proowner: 10,
+          },
+          {
+            pronamespace: "private",
+            proname: "is_accepted_work_applicant",
+            pronargs: 1,
+            proargtypes: ["text"],
+            proowner: 10,
+          },
+          {
+            pronamespace: "private",
+            proname: "is_accepted_work_applicant",
+            pronargs: 2,
+            proargtypes: ["uuid", "uuid"],
+            proowner: 10,
+          },
+        ],
+        [{ oid: 10, rolname: "postgres", rolsuper: true, rolbypassrls: true }]
+      )
+    ).toBe(false);
   });
 
   it("breaks work_posts <-> work_applications cycle while preserving authorization and conditional FORCE RLS", () => {
@@ -566,9 +693,15 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
     );
   });
 
-  it("covers non-recursion, owner/FORCE RLS safety, cross-post isolation, and unauthorized denial in SQL and staging tests", () => {
+  it("covers non-recursion, catalog preflight, cross-post isolation, and unauthorized denial in SQL and staging tests", () => {
     expect(sqlRegressionTest).toContain(
       "private.is_accepted_work_applicant(uuid)"
+    );
+    expect(sqlRegressionTest).toContain("and p.pronargs = 1");
+    expect(sqlRegressionTest).toContain("and p.proargtypes[0] = 'uuid'::regtype");
+    expect(sqlRegressionTest).toContain("v_preflight_count");
+    expect(sqlRegressionTest).not.toMatch(
+      /is_accepted_work_applicant[\s\S]{0,400}pg_get_function_identity_arguments\(p\.oid\)\s*=\s*'target_post_id uuid'/
     );
     expect(sqlRegressionTest).toContain(
       "has_schema_privilege('public', 'private', 'usage')"

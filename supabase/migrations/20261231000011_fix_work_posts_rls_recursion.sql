@@ -53,7 +53,8 @@ begin
   join pg_roles r on r.oid = p.proowner
   where n.nspname = 'private'
     and p.proname = 'is_accepted_work_applicant'
-    and pg_get_function_identity_arguments(p.oid) = 'target_post_id uuid';
+    and p.pronargs = 1
+    and p.proargtypes[0] = 'uuid'::regtype;
 
   if v_owner_bypass is distinct from true then
     raise exception 'Migration role owning private.is_accepted_work_applicant(uuid) must have SUPERUSER or BYPASSRLS under FORCE ROW LEVEL SECURITY';
