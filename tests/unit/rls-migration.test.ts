@@ -732,6 +732,46 @@ describe("Migration 0011 work_posts RLS recursion fix", () => {
     );
     expect(stagingSrc).toContain("adminPostSel");
   });
+
+  it("verifies SQL regression handles PostgreSQL serialized empty search_path ('search_path=\"\"') without weakening unsafe path rejection", () => {
+    // Migration 0011 defines strict empty search_path and schema-qualifies all internal references
+    expect(phase11Sql).toMatch(/security definer\s+set search_path = ''/i);
+    const helperStart = phase11Sql.indexOf("create or replace function private.is_accepted_work_applicant");
+    const helperEnd = phase11Sql.indexOf("$$;", helperStart);
+    const helperBody = phase11Sql.slice(helperStart, helperEnd);
+    expect(helperBody).toContain("auth.uid()");
+    expect(helperBody).toContain("public.work_applications");
+    expect(helperBody).toContain("public.work_application_status");
+
+    // SQL test must match PostgreSQL's quote_identifier('') output ('search_path=""') and forbid non-empty search_path entries
+    expect(sqlRegressionTest).toContain("cfg in ('search_path=\"\"', 'search_path=')");
+    expect(sqlRegressionTest).toContain("cfg like 'search_path=%'");
+    expect(sqlRegressionTest).toContain("cfg not in ('search_path=\"\"', 'search_path=')");
+    expect(sqlRegressionTest).not.toContain("coalesce('search_path=' = any(p.proconfig), false)");
+
+    const hasStrictEmptySearchPath = (proconfig: string[] | null): boolean => {
+      const entries = proconfig ?? [];
+      const hasEmpty = entries.some(
+        (cfg) => cfg === 'search_path=""' || cfg === "search_path="
+      );
+      const hasNonEmpty = entries.some(
+        (cfg) =>
+          cfg.startsWith("search_path=") &&
+          cfg !== 'search_path=""' &&
+          cfg !== "search_path="
+      );
+      return hasEmpty && !hasNonEmpty;
+    };
+
+    expect(hasStrictEmptySearchPath(['search_path=""'])).toBe(true);
+    expect(hasStrictEmptySearchPath(["search_path="])).toBe(true);
+    expect(hasStrictEmptySearchPath(null)).toBe(false);
+    expect(hasStrictEmptySearchPath([])).toBe(false);
+    expect(hasStrictEmptySearchPath(["search_path=public"])).toBe(false);
+    expect(hasStrictEmptySearchPath(["search_path=public, pg_temp"])).toBe(false);
+    expect(hasStrictEmptySearchPath(['search_path="", public'])).toBe(false);
+    expect(hasStrictEmptySearchPath(['search_path=""', "search_path=public"])).toBe(false);
+  });
 });
 
 describe("Migration 0012 report_chat_content 42702 ambiguity fix", () => {

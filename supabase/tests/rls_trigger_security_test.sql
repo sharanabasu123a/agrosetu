@@ -1182,6 +1182,7 @@ declare
   v_is_definer boolean;
   v_has_public_exec boolean;
   v_has_search_path boolean;
+  v_proconfig text[];
   v_fn_owner oid;
   v_ns_owner oid;
   v_wa_owner oid;
@@ -1198,7 +1199,20 @@ declare
 begin
   -- Verify private.is_accepted_work_applicant(uuid) properties, owner privilege, and locked ACLs
   select p.prosecdef,
-         coalesce('search_path=' = any(p.proconfig), false),
+         (
+           exists (
+             select 1
+             from unnest(coalesce(p.proconfig, '{}'::text[])) as cfg
+             where cfg in ('search_path=""', 'search_path=')
+           )
+           and not exists (
+             select 1
+             from unnest(coalesce(p.proconfig, '{}'::text[])) as cfg
+             where cfg like 'search_path=%'
+               and cfg not in ('search_path=""', 'search_path=')
+           )
+         ),
+         p.proconfig,
          p.proowner,
          n.nspowner,
          (r.rolsuper or r.rolbypassrls),
@@ -1207,7 +1221,7 @@ begin
            from aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
            where a.grantee = 0 and a.privilege_type = 'EXECUTE'
          )
-  into v_is_definer, v_has_search_path, v_fn_owner, v_ns_owner, v_owner_bypass, v_has_public_exec
+  into v_is_definer, v_has_search_path, v_proconfig, v_fn_owner, v_ns_owner, v_owner_bypass, v_has_public_exec
   from pg_proc p
   join pg_namespace n on n.oid = p.pronamespace
   join pg_roles r on r.oid = p.proowner
@@ -1249,7 +1263,7 @@ begin
     raise exception 'FAIL: private.is_accepted_work_applicant(uuid) must be SECURITY DEFINER';
   end if;
   if v_has_search_path is distinct from true then
-    raise exception 'FAIL: private.is_accepted_work_applicant(uuid) must set search_path = ''''';
+    raise exception 'FAIL: private.is_accepted_work_applicant(uuid) must enforce empty search_path (proconfig=%)', v_proconfig;
   end if;
   if v_owner_bypass is distinct from true then
     raise exception 'FAIL: owner of private.is_accepted_work_applicant(uuid) lacks SUPERUSER or BYPASSRLS';
